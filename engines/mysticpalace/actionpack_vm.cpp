@@ -42,8 +42,13 @@ enum Operand {
 
 } // End of anonymous namespace
 
-ActionPackVM::ActionPackVM(const ActionPackProgram &program) : _program(program) {
+ActionPackVM::ActionPackVM(const ActionPackProgram &program) : _program(program), _globals(_stack), _sharedOffsets(&_offsets) {
 	reset();
+}
+
+ActionPackVM::ActionPackVM(ActionPackVM &parent, uint32 entry)
+	: _program(parent._program), _globals(parent._globals), _sharedOffsets(parent._sharedOffsets) {
+	reset(entry);
 }
 
 void ActionPackVM::reset(uint32 entry) {
@@ -53,11 +58,29 @@ void ActionPackVM::reset(uint32 entry) {
 	_sp = 0;
 	_frames.clear();
 	_frames.push_back(Frame{0, 0});
-	_offsets.clear();
+	if (_sharedOffsets == &_offsets)
+		_offsets.clear();
 	_pc = entry;
 	_nativeIndex = 0;
 	_state = kRunning;
 	_error.clear();
+}
+
+bool ActionPackVM::resetFunction(const Common::String &name, const Common::Array<Value> &arguments) {
+	if (arguments.size() > kStackWords)
+		return false;
+
+	for (const ActionPackProgram::Function &function : _program.functions()) {
+		if (function.entry == 0 || function.name != name)
+			continue;
+
+		reset(function.entry);
+		for (const Value &argument : arguments)
+			push(argument);
+		_frames.back().base = _sp;
+		return true;
+	}
+	return false;
 }
 
 ActionPackVM::State ActionPackVM::fault(const char *reason) {
@@ -83,10 +106,10 @@ bool ActionPackVM::pop(Value &value) {
 }
 
 int32 ActionPackVM::popOffset() {
-	if (_offsets.empty())
+	if (_sharedOffsets->empty())
 		return 0;
-	const int32 offset = _offsets.back();
-	_offsets.pop_back();
+	const int32 offset = _sharedOffsets->back();
+	_sharedOffsets->pop_back();
 	return offset;
 }
 
@@ -112,7 +135,7 @@ bool ActionPackVM::readOperand(int32 type, int32 offset, int32 index, Value &val
 		const int32 address = stackIndex(type, offset, index);
 		if (address < 0)
 			return false;
-		value = _stack[address];
+		value = (type == kGlobal ? _globals : _stack)[address];
 		return true;
 	}
 }
@@ -130,7 +153,7 @@ bool ActionPackVM::writeOperand(int32 type, int32 offset, int32 index, Value val
 		const int32 address = stackIndex(type, offset, index);
 		if (address < 0)
 			return false;
-		_stack[address] = value;
+		(type == kGlobal ? _globals : _stack)[address] = value;
 		return true;
 	}
 }
@@ -245,13 +268,13 @@ ActionPackVM::State ActionPackVM::step() {
 		_state = kNativeCall;
 		return _state;
 	case kLoadOffset:
-		if (!pop(left) || left.kind != Value::kInteger || _offsets.size() >= kStackWords)
+		if (!pop(left) || left.kind != Value::kInteger || _sharedOffsets->size() >= kStackWords)
 			return fault("invalid array index");
-		_offsets.push_back(int32(uint32(left.data) * uint32(words[1])));
+		_sharedOffsets->push_back(int32(uint32(left.data) * uint32(words[1])));
 		break;
 	case kPushAddress: {
 		const int32 address = stackIndex(words[1], words[2], popOffset());
-		if (address < 0 || !push(Value(Value::kAddress, address)))
+		if (address < 0 || !push(Value(words[1] == kGlobal ? Value::kGlobalAddress : Value::kAddress, address)))
 			return fault("invalid address");
 		break;
 	}

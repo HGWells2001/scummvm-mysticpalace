@@ -39,7 +39,7 @@ public:
 	};
 
 	struct Value {
-		enum Kind { kInteger, kString, kAddress };
+		enum Kind { kInteger, kString, kAddress, kGlobalAddress };
 		Kind kind;
 		int32 data;
 
@@ -48,8 +48,13 @@ public:
 	};
 
 	explicit ActionPackVM(const ActionPackProgram &program);
+	// A callback owns its local stack and shares the enclosing root VM's globals.
+	ActionPackVM(ActionPackVM &parent, uint32 entry);
+	ActionPackVM(const ActionPackVM &) = delete;
+	ActionPackVM &operator=(const ActionPackVM &) = delete;
 
 	void reset(uint32 entry = 0);
+	bool resetFunction(const Common::String &name, const Common::Array<Value> &arguments);
 	State step();
 
 	uint32 instruction() const { return _pc; }
@@ -68,11 +73,13 @@ private:
 
 	const ActionPackProgram &_program;
 	Value _stack[kStackWords];
+	Value *_globals;
 	Value _register101;
 	Value _register102;
 	uint32 _sp;
 	Common::Array<Frame> _frames;
 	Common::Array<int32> _offsets;
+	Common::Array<int32> *_sharedOffsets;
 	uint32 _pc;
 	uint32 _nativeIndex;
 	State _state;

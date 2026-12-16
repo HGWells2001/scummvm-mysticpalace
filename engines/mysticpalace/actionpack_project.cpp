@@ -119,8 +119,11 @@ bool ActionPackProject::load(Common::SeekableReadStream &stream) {
 	ActionPackProject project;
 	byte header[sizeof(signature) - 1];
 	byte path[pathWidth];
+	byte initialScene[nameWidth];
 	if (!reader.seek(0) || !reader.read(header, sizeof(header)) ||
-	    memcmp(header, signature, sizeof(header)) || !reader.seek(0x41c) ||
+	    memcmp(header, signature, sizeof(header)) || !reader.seek(0x1f2) ||
+	    !reader.read(initialScene, nameWidth) || !readName(initialScene, nameWidth, project._initialScene) ||
+	    !reader.seek(0x41c) ||
 	    !reader.read(path, sizeof(path)) || !readFileName(path, sizeof(path), project._video) ||
 	    !reader.seek(0xbd8))
 		return false;
@@ -192,7 +195,13 @@ bool ActionPackProject::load(Common::SeekableReadStream &stream) {
 		item.lastFrame = READ_LE_UINT32(event + 0x48);
 		for (uint32 i = 0; i < 4; ++i)
 			item.region[i] = static_cast<int32>(READ_LE_UINT32(event + 0x50 + 4 * i));
+		item.trigger = READ_LE_UINT32(event + 0x40);
 		item.action = READ_LE_UINT32(event + 0x60);
+		item.targetFrame = READ_LE_UINT32(event + 0x64);
+		if (item.action == 1 && !readName(event + 0x6c, nameWidth, item.targetScene))
+			return false;
+		if (item.action == 4 && !readName(event + 0x8a, nameWidth, item.callback))
+			return false;
 	}
 
 	if (!reader.readCount(count, 0x26))
@@ -219,6 +228,7 @@ bool ActionPackProject::load(Common::SeekableReadStream &stream) {
 	    !readName(background + 8, nameWidth, project._backgroundSound) || stream.err())
 		return false;
 
+	_initialScene = project._initialScene;
 	_video = project._video;
 	_backgroundSound = project._backgroundSound;
 	_images.swap(project._images);
@@ -227,6 +237,43 @@ bool ActionPackProject::load(Common::SeekableReadStream &stream) {
 	_events.swap(project._events);
 	_scenes.swap(project._scenes);
 	return true;
+}
+
+ActionPackProject::Event::Match ActionPackProject::Event::matches(uint32 frame, bool frameAdvanced,
+		bool leftPress, int32 x, int32 y, bool doubleCoordinates) const {
+	if (trigger == kExactFrame)
+		return frameAdvanced && frame == lastFrame ? kMatched : kNoMatch;
+	if (frame < firstFrame || frame > lastFrame)
+		return kNoMatch;
+	if (trigger == kTimer)
+		return kNeedsTimer;
+	if (trigger != kClick && trigger != kHover)
+		return kUnknownTrigger;
+	if (trigger == kClick && !leftPress)
+		return kNoMatch;
+
+	// ActionPack doubles the edges in the high-resolution display modes.
+	// Keep the comparison in screen coordinates, even for centered AVI.
+	const int64 scale = doubleCoordinates ? 2 : 1;
+	const bool inside = x >= region[0] * scale && y >= region[1] * scale &&
+	                    x <= region[2] * scale && y <= region[3] * scale;
+	return inside ? kMatched : kNoMatch;
+}
+
+const ActionPackProject::Scene *ActionPackProject::findScene(const Common::String &name) const {
+	for (const Scene &scene : _scenes) {
+		if (scene.name == name)
+			return &scene;
+	}
+	return nullptr;
+}
+
+const ActionPackProject::FilmSegment *ActionPackProject::findFilmSegment(const Common::String &name) const {
+	for (const FilmSegment &segment : _filmSegments) {
+		if (segment.name == name)
+			return &segment;
+	}
+	return nullptr;
 }
 
 } // End of namespace MysticPalace

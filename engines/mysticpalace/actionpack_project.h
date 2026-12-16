@@ -50,12 +50,31 @@ public:
 	};
 
 	struct Event {
+		enum Trigger {
+			kClick = 0,
+			kExactFrame = 1,
+			kTimer = 2,
+			kHover = 3
+		};
+
+		enum Match {
+			kNoMatch,
+			kMatched,
+			kNeedsTimer,
+			kUnknownTrigger
+		};
+
+		Match matches(uint32 frame, bool frameAdvanced, bool leftPress, int32 x, int32 y, bool doubleCoordinates) const;
 		Common::String name;
 		Common::String scene;
+		Common::String callback;
+		Common::String targetScene;
+		uint32 trigger;
 		uint32 firstFrame;
 		uint32 lastFrame;
 		int32 region[4];
 		uint32 action;
+		uint32 targetFrame;
 	};
 
 	struct Scene {
@@ -66,6 +85,7 @@ public:
 
 	bool load(Common::SeekableReadStream &stream);
 
+	const Common::String &initialScene() const { return _initialScene; }
 	const Common::String &video() const { return _video; }
 	const Common::String &backgroundSound() const { return _backgroundSound; }
 	const Common::Array<ImageGroup> &images() const { return _images; }
@@ -74,8 +94,12 @@ public:
 	const Common::Array<Event> &events() const { return _events; }
 	const Common::Array<Scene> &scenes() const { return _scenes; }
 
+	const Scene *findScene(const Common::String &name) const;
+	const FilmSegment *findFilmSegment(const Common::String &name) const;
+
 private:
 	Common::String _video;
+	Common::String _initialScene;
 	Common::String _backgroundSound;
 	Common::Array<ImageGroup> _images;
 	Common::Array<Sound> _sounds;
