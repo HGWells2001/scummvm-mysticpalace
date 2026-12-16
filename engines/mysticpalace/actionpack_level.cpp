@@ -83,11 +83,30 @@ bool ActionPackLevel::seek(uint32 frame) {
 	// An end trigger can reference the frame immediately after the final
 	// decodable frame. Preserve the last surface at that boundary.
 	if (frame < count) {
-		if (!_decoder.seekToFrame(frame))
-			return false;
-		_surface = _decoder.decodeNextFrame();
-		if (!_surface)
-			return false;
+		// AVI may encode a repeated image as an empty frame. After a seek,
+		// find its preceding image instead of reusing the old scene's surface.
+		uint32 first = frame;
+		const Graphics::Surface *surface;
+		for (;;) {
+			if (!_decoder.seekToFrame(first))
+				return false;
+			surface = _decoder.decodeNextFrame();
+			if (_decoder.getCurFrame() != int32(first))
+				return false;
+			if (surface)
+				break;
+			if (first == 0)
+				return false;
+			--first;
+		}
+		for (uint32 current = first + 1; current <= frame; ++current) {
+			const Graphics::Surface *decoded = _decoder.decodeNextFrame();
+			if (_decoder.getCurFrame() != int32(current))
+				return false;
+			if (decoded)
+				surface = decoded;
+		}
+		_surface = surface;
 	}
 	_frame = frame;
 	return true;
@@ -112,9 +131,11 @@ ActionPackLevel::Advance ActionPackLevel::advance() {
 		return kBoundary;
 	}
 
-	_surface = _decoder.decodeNextFrame();
-	if (!_surface)
+	const Graphics::Surface *decoded = _decoder.decodeNextFrame();
+	if (_decoder.getCurFrame() != int32(next))
 		return kVideoError;
+	if (decoded)
+		_surface = decoded;
 
 	_frame = next;
 	return kFrameReady;
@@ -135,7 +156,10 @@ bool ActionPackLevel::timerReady(uint32 id, uint32 timeout, uint32 now) const {
 
 ActionPackLevel::EventResult ActionPackLevel::apply(const ActionPackProject::Event &event, uint32 now) {
 	switch (event.action) {
-	case 0: return seek(event.targetFrame) ? kChanged : kInvalidTarget;
+	case 0:
+		if (event.targetFrame != _frame && !seek(event.targetFrame))
+			return kInvalidTarget;
+		return kChanged;
 	case 1: return enterScene(event.targetScene) ? kChanged : kInvalidTarget;
 	case 2: return kEndLevel;
 	case 3: return resetTimer(event.targetFrame, now) ? kTimerReset : kInvalidTarget;

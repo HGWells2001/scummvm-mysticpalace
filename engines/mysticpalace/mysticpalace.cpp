@@ -115,6 +115,8 @@ Common::Error MysticPalaceEngine::run() {
 	CursorMan.showMouse(false);
 	const Common::Error status = runScript(resources, vm, nullptr);
 	CursorMan.showMouse(cursorWasVisible);
+	if (status.getCode() != Common::kNoError)
+		debug(1, "Mystic Palace: %s", status.getDesc().c_str());
 	return status;
 }
 
@@ -258,6 +260,8 @@ Common::Error MysticPalaceEngine::playLevel(const ActionPackResources &resources
 		_menuLevel = nullptr;
 	}
 	level.stopSounds(*_mixer);
+	if (status.getCode() == Common::kNoError && !shouldQuit())
+		debug(2, "Mystic Palace: left %s with result %d", name.c_str(), result);
 	return status;
 }
 
@@ -266,6 +270,7 @@ Common::Error MysticPalaceEngine::levelLoop(const ActionPackResources &resources
 	uint32 previousTime = getTotalPlayTime();
 	uint32 frameTime = 0;
 	bool frameAdvanced = true;
+	bool repeatFrameEvents = false;
 	draw(level);
 
 	while (!shouldQuit()) {
@@ -321,6 +326,11 @@ Common::Error MysticPalaceEngine::levelLoop(const ActionPackResources &resources
 			case ActionPackLevel::kTimerReset:
 				break;
 			case ActionPackLevel::kChanged:
+				// An exact-frame seek to itself makes the original scan this
+				// frame again on the next video tick, even though its image stays.
+				if (trigger->trigger == ActionPackProject::Event::kExactFrame &&
+				    level.frame() == testedFrame && level.sceneGeneration() == testedScene)
+					repeatFrameEvents = true;
 				repositioned = true;
 				break;
 			case ActionPackLevel::kEndLevel:
@@ -362,19 +372,21 @@ Common::Error MysticPalaceEngine::levelLoop(const ActionPackResources &resources
 		frameTime += MIN<uint32>(now - previousTime, 1000) * kVideoFPS;
 		previousTime = now;
 		frameAdvanced = level.frame() != testedFrame || level.sceneGeneration() != testedScene;
+		if (frameAdvanced)
+			repeatFrameEvents = false;
 		if (repositioned || frameAdvanced || (pointerMoved && level.usesVideoCoordinates()))
 			draw(level);
 
 		if (!frameAdvanced && frameTime >= 1000) {
 			frameTime -= 1000;
-			const auto next = level.advance();
+			const auto next = repeatFrameEvents ? ActionPackLevel::kStationary : level.advance();
 			if (next == ActionPackLevel::kFinished) {
 				result = 0;
 				return Common::kNoError;
 			}
 			if (next == ActionPackLevel::kVideoError)
 				return Common::Error(Common::kReadingFailed, "ActionPack could not decode a video frame");
-			frameAdvanced = next != ActionPackLevel::kStationary;
+			frameAdvanced = repeatFrameEvents || next != ActionPackLevel::kStationary;
 			if (next == ActionPackLevel::kFrameReady || (next == ActionPackLevel::kStationary && level.usesVideoCoordinates()))
 				draw(level);
 		}
