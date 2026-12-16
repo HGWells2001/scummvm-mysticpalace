@@ -155,6 +155,7 @@ bool ActionPackProject::load(Common::SeekableReadStream &stream) {
 		    !readName(sound + 8, nameWidth, item.name) ||
 		    !readFileName(sound + 0x26, pathWidth, item.fileName))
 			return false;
+		item.loop = (READ_LE_UINT32(sound + 4) & 1) != 0;
 	}
 
 	if (!reader.skipRecords(0x1e8) || !reader.skipRecords(0x1e4))

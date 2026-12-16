@@ -41,6 +41,7 @@ public:
 	struct Sound {
 		Common::String name;
 		Common::String fileName;
+		bool loop;
 	};
 
 	struct FilmSegment {
