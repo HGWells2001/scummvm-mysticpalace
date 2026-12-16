@@ -37,6 +37,8 @@ bool ActionPackLevel::load(const Common::String &fileName, ActionPackResources::
 	_decoder.close();
 	_sprites.clear();
 	_objects.clear();
+	for (Timer &timer : _timers)
+		timer = Timer();
 	_animationStarted = false;
 	_shotType = nullptr;
 	_mode = mode;
@@ -63,6 +65,14 @@ bool ActionPackLevel::enterScene(const Common::String &name) {
 	++_sceneGeneration;
 	debug(2, "Mystic Palace: scene %s frames %u-%u", name.c_str(), segment->firstFrame, segment->lastFrame);
 	return true;
+}
+
+bool ActionPackLevel::isStableScene(const Common::String &name) const {
+	const auto *scene = _project.findScene(name);
+	if (!scene || scene->mode != 1)
+		return false;
+	const auto *segment = _project.findFilmSegment(scene->filmSegment);
+	return segment && segment->firstFrame == segment->lastFrame;
 }
 
 bool ActionPackLevel::seek(uint32 frame) {
@@ -110,11 +120,25 @@ ActionPackLevel::Advance ActionPackLevel::advance() {
 	return kFrameReady;
 }
 
-ActionPackLevel::EventResult ActionPackLevel::apply(const ActionPackProject::Event &event) {
+bool ActionPackLevel::resetTimer(uint32 id, uint32 now) {
+	if (id >= ARRAYSIZE(_timers))
+		return false;
+	_timers[id].enabled = true;
+	_timers[id].start = now;
+	debug(3, "Mystic Palace: ActionPack timer %u reset", id);
+	return true;
+}
+
+bool ActionPackLevel::timerReady(uint32 id, uint32 timeout, uint32 now) const {
+	return id < ARRAYSIZE(_timers) && _timers[id].enabled && now - _timers[id].start >= timeout;
+}
+
+ActionPackLevel::EventResult ActionPackLevel::apply(const ActionPackProject::Event &event, uint32 now) {
 	switch (event.action) {
 	case 0: return seek(event.targetFrame) ? kChanged : kInvalidTarget;
 	case 1: return enterScene(event.targetScene) ? kChanged : kInvalidTarget;
 	case 2: return kEndLevel;
+	case 3: return resetTimer(event.targetFrame, now) ? kTimerReset : kInvalidTarget;
 	case 4: return kInvokeScript;
 	default: return kUnsupportedAction;
 	}

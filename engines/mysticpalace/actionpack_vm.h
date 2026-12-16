@@ -47,6 +47,13 @@ public:
 		Value(Kind type, int32 value) : kind(type), data(value) {}
 	};
 
+	struct Progress {
+		enum { kWords = 13, kBytes = 54 };
+		uint32 words[kWords];
+		uint16 duo;
+		bool valid() const;
+	};
+
 	explicit ActionPackVM(const ActionPackProgram &program);
 	// A callback owns its local stack and shares the enclosing root VM's globals.
 	ActionPackVM(ActionPackVM &parent, uint32 entry);
@@ -62,6 +69,9 @@ public:
 	const Common::String &nativeName() const;
 	bool nativeArguments(uint32 count, Common::Array<Value> &arguments) const;
 	bool returnFromNative(Value result);
+	bool hasProgressFrame() const;
+	bool getProgress(Progress &progress) const;
+	bool restoreProgress(const Progress &progress);
 
 private:
 	struct Frame {

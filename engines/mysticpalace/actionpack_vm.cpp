@@ -314,4 +314,57 @@ bool ActionPackVM::returnFromNative(Value result) {
 	return true;
 }
 
+bool ActionPackVM::Progress::valid() const {
+	for (uint32 i = 1; i < kWords; ++i) {
+		if (words[i] > 1)
+			return false;
+	}
+	return true;
+}
+
+bool ActionPackVM::hasProgressFrame() const {
+	if (_globals != _stack || _state != kNativeCall || _frames.size() < 2)
+		return false;
+	const uint32 base = _frames.back().base;
+	return base > 14 && base + 2 < _sp && _stack[base + 2].kind == Value::kInteger;
+}
+
+bool ActionPackVM::getProgress(Progress &progress) const {
+	if (!hasProgressFrame())
+		return false;
+
+	for (uint32 i = 0; i < Progress::kWords; ++i) {
+		const Value &value = _globals[i + 1];
+		if (value.kind != Value::kInteger)
+			return false;
+		progress.words[i] = static_cast<uint32>(value.data);
+	}
+	const Value &duo = _globals[14];
+	if (duo.kind != Value::kInteger)
+		return false;
+	progress.duo = static_cast<uint16>(duo.data);
+	return progress.valid();
+}
+
+bool ActionPackVM::restoreProgress(const Progress &progress) {
+	if (!hasProgressFrame() || !progress.valid())
+		return false;
+	if (_globals[14].kind != Value::kInteger)
+		return false;
+
+	int32 solved = 0;
+	for (uint32 i = 0; i < Progress::kWords; ++i) {
+		_globals[i + 1] = Value(static_cast<int32>(progress.words[i]));
+		if (i != 0 && progress.words[i] == 1)
+			++solved;
+	}
+	const uint32 duo = (static_cast<uint32>(_globals[14].data) & 0xffff0000) | progress.duo;
+	_globals[14] = Value(static_cast<int32>(duo));
+
+	// The native 54-byte file omits main's local completion counter even
+	// though it controls both reward selection and the finale.
+	_stack[_frames.back().base + 2] = Value(solved);
+	return true;
+}
+
 } // End of namespace MysticPalace

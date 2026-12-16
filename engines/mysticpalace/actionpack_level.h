@@ -35,7 +35,7 @@ namespace MysticPalace {
 class ActionPackLevel {
 public:
 	enum Advance { kFrameReady, kBoundary, kFinished, kStationary, kVideoError };
-	enum EventResult { kChanged, kEndLevel, kInvokeScript, kUnsupportedAction, kInvalidTarget };
+	enum EventResult { kChanged, kTimerReset, kEndLevel, kInvokeScript, kUnsupportedAction, kInvalidTarget };
 
 	// ActionPack action 2 ends PlayAPLevel with this return value.
 	enum { kCompletedLevel = 3 };
@@ -46,12 +46,16 @@ public:
 	bool enterScene(const Common::String &name);
 	bool seek(uint32 frame);
 	Advance advance();
-	EventResult apply(const ActionPackProject::Event &event);
+	EventResult apply(const ActionPackProject::Event &event, uint32 now);
+	bool resetTimer(uint32 id, uint32 now);
+	bool timerReady(uint32 id, uint32 timeout, uint32 now) const;
 
 	void end(int32 result) { _ended = true; _result = result; }
 	bool ended() const { return _ended; }
 	int32 result() const { return _result; }
 	uint32 sceneGeneration() const { return _sceneGeneration; }
+	const Common::String &sceneName() const { return _scene->name; }
+	bool isStableScene(const Common::String &name) const;
 	bool usesVideoCoordinates() const { return _scene && _scene->mode == 1; }
 	bool atVideoEnd() const { return _scene && _scene->mode == 0 && _frame == _decoder.getFrameCount(); }
 	uint32 frame() const { return _frame; }
@@ -67,6 +71,11 @@ public:
 	void drawOverlays(Graphics::ManagedSurface &area, Common::Point pointer, uint32 now);
 
 private:
+	struct Timer {
+		bool enabled = false;
+		uint32 start = 0;
+	} _timers[10];
+
 	struct ObjectState {
 		bool enabled = true;
 		bool moved = false;

@@ -29,6 +29,10 @@ class MetaEngine final : public AdvancedMetaEngine<ADGameDescription> {
 public:
 	const char *getName() const override { return "mysticpalace"; }
 
+	bool hasFeature(MetaEngineFeature feature) const override {
+		return feature == kSupportsLoadingDuringStartup || checkExtendedSaves(feature);
+	}
+
 	Common::Error createInstance(OSystem *system, Engine **engine, const ADGameDescription *) const override {
 		*engine = new MysticPalaceEngine(system);
 		return Common::kNoError;

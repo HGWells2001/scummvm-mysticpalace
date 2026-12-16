@@ -37,10 +37,19 @@ public:
 	explicit MysticPalaceEngine(OSystem *system);
 
 	Common::Error run() override;
+	bool hasFeature(EngineFeature feature) const override;
+	bool canSaveGameStateCurrently(Common::U32String *msg = nullptr) override;
+	bool canLoadGameStateCurrently(Common::U32String *msg = nullptr) override;
+	bool canSaveAutosaveCurrently() override { return false; }
+	Common::Error saveGameStream(Common::WriteStream *stream, bool isAutosave) override;
+	Common::Error loadGameStream(Common::SeekableReadStream *stream) override;
 
 private:
 	ActionPackProgram _program;
 	Common::Point _mouse;
+	ActionPackVM *_menuVM = nullptr;
+	ActionPackLevel *_menuLevel = nullptr;
+	int _startupSlot = -1;
 	Graphics::ManagedSurface _canvas;
 
 	struct PlayerState {

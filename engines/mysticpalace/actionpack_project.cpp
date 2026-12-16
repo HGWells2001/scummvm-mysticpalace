@@ -289,10 +289,10 @@ ActionPackProject::Event::Match ActionPackProject::Event::matches(uint32 frame, 
 		bool leftPress, int32 x, int32 y, bool doubleCoordinates) const {
 	if (trigger == kExactFrame)
 		return frameAdvanced && frame == lastFrame ? kMatched : kNoMatch;
+	if (trigger == kTimer)
+		return frameAdvanced ? kNeedsTimer : kNoMatch;
 	if (frame < firstFrame || frame > lastFrame)
 		return kNoMatch;
-	if (trigger == kTimer)
-		return kNeedsTimer;
 	if (trigger != kClick && trigger != kHover)
 		return kUnknownTrigger;
 	if (trigger == kClick && !leftPress)
