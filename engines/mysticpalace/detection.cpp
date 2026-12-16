@@ -56,6 +56,13 @@ public:
 	const char *getName() const override { return "mysticpalace"; }
 	const char *getEngineName() const override { return "Mystic Palace (ActionPack)"; }
 	const char *getOriginalCopyright() const override { return "ActionPack (C) FRB Computersysteme"; }
+
+protected:
+	ADDetectedGames detectGame(const Common::FSNode &parent, const FileMap &files,
+	                          Common::Language language, Common::Platform platform,
+	                          const Common::String &extra, uint32 skipFlags, bool) override {
+		return AdvancedMetaEngineDetection::detectGame(parent, files, language, platform, extra, skipFlags, true);
+	}
 };
 
 } // End of namespace MysticPalace
