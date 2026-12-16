@@ -21,6 +21,7 @@
 
 #include "base/plugins.h"
 #include "engines/advancedDetector.h"
+#include "mysticpalace/mysticpalace.h"
 
 namespace MysticPalace {
 
@@ -28,9 +29,9 @@ class MetaEngine final : public AdvancedMetaEngine<ADGameDescription> {
 public:
 	const char *getName() const override { return "mysticpalace"; }
 
-	Common::Error createInstance(OSystem *, Engine **engine, const ADGameDescription *) const override {
-		*engine = nullptr;
-		return Common::kUnsupportedGameidError;
+	Common::Error createInstance(OSystem *system, Engine **engine, const ADGameDescription *) const override {
+		*engine = new MysticPalaceEngine(system);
+		return Common::kNoError;
 	}
 };
 

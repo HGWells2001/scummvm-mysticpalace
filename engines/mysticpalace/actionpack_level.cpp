@@ -21,12 +21,16 @@
 
 #include "mysticpalace/actionpack_level.h"
 
+#include "audio/audiostream.h"
+#include "common/debug.h"
+
 namespace MysticPalace {
 
 ActionPackLevel::ActionPackLevel(const ActionPackResources &resources) : _resources(resources) {}
 
 bool ActionPackLevel::load(const Common::String &fileName, ActionPackResources::DisplayMode mode) {
 	_scene = nullptr;
+	_ended = false;
 	_segment = nullptr;
 	_surface = nullptr;
 	_decoder.close();
@@ -48,6 +52,8 @@ bool ActionPackLevel::enterScene(const Common::String &name) {
 
 	_scene = scene;
 	_segment = segment;
+	++_sceneGeneration;
+	debug(2, "Mystic Palace: scene %s frames %u-%u", name.c_str(), segment->firstFrame, segment->lastFrame);
 	return true;
 }
 
@@ -114,12 +120,33 @@ const ActionPackProject::Event *ActionPackLevel::eventAt(uint32 position) const 
 	return nullptr;
 }
 
-const ActionPackProject::Sound *ActionPackLevel::backgroundSound() const {
+bool ActionPackLevel::playSound(Audio::Mixer &mixer, const Common::String &name, bool background) {
 	for (const ActionPackProject::Sound &sound : _project.sounds()) {
-		if (sound.name == _project.backgroundSound())
-			return &sound;
+		if (sound.name != name)
+			continue;
+
+		auto *stream = _resources.openSound(sound.fileName);
+		if (!stream)
+			return false;
+
+		Audio::SoundHandle &handle = _sounds[name];
+		mixer.stopHandle(handle);
+		Audio::AudioStream *playback = background && sound.loop ? Audio::makeLoopingAudioStream(stream, 0) : stream;
+		mixer.playStream(background ? Audio::Mixer::kMusicSoundType : Audio::Mixer::kSFXSoundType, &handle, playback);
+		return true;
 	}
-	return nullptr;
+	return false;
+}
+
+bool ActionPackLevel::playBackground(Audio::Mixer &mixer) {
+	const Common::String &name = _project.backgroundSound();
+	return name.empty() || playSound(mixer, name, true);
+}
+
+void ActionPackLevel::stopSounds(Audio::Mixer &mixer) {
+	for (const auto &sound : _sounds)
+		mixer.stopHandle(sound._value);
+	_sounds.clear();
 }
 
 } // End of namespace MysticPalace

@@ -22,6 +22,8 @@
 #ifndef MYSTICPALACE_ACTIONPACK_LEVEL_H
 #define MYSTICPALACE_ACTIONPACK_LEVEL_H
 
+#include "audio/mixer.h"
+#include "common/hashmap.h"
 #include "mysticpalace/actionpack_project.h"
 #include "mysticpalace/actionpack_resources.h"
 #include "video/avi_decoder.h"
@@ -44,19 +46,31 @@ public:
 	Advance advance();
 	EventResult apply(const ActionPackProject::Event &event);
 
+	void end(int32 result) { _ended = true; _result = result; }
+	bool ended() const { return _ended; }
+	int32 result() const { return _result; }
+	uint32 sceneGeneration() const { return _sceneGeneration; }
+	bool usesVideoCoordinates() const { return _scene && _scene->mode == 1; }
 	uint32 frame() const { return _frame; }
 	const Graphics::Surface *surface() const { return _surface; }
+	const byte *palette() { return _decoder.getPalette(); }
 	const ActionPackProject::Event *eventAt(uint32 position) const;
-	const ActionPackProject::Sound *backgroundSound() const;
+	bool playSound(Audio::Mixer &mixer, const Common::String &name, bool background = false);
+	bool playBackground(Audio::Mixer &mixer);
+	void stopSounds(Audio::Mixer &mixer);
 
 private:
 	const ActionPackResources &_resources;
 	ActionPackProject _project;
 	Video::AVIDecoder _decoder;
+	Common::HashMap<Common::String, Audio::SoundHandle> _sounds;
 	const ActionPackProject::Scene *_scene = nullptr;
 	const ActionPackProject::FilmSegment *_segment = nullptr;
 	const Graphics::Surface *_surface = nullptr;
 	uint32 _frame = 0;
+	uint32 _sceneGeneration = 0;
+	bool _ended = false;
+	int32 _result = 0;
 };
 
 } // End of namespace MysticPalace

@@ -1,0 +1,248 @@
+/* ScummVM - Graphic Adventure Engine
+ *
+ * ScummVM is the legal property of its developers, whose names
+ * are too numerous to list here. Please refer to the COPYRIGHT
+ * file distributed with this source distribution.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ *
+ */
+
+#include "mysticpalace/mysticpalace.h"
+
+#include "common/config-manager.h"
+#include "common/debug.h"
+#include "common/events.h"
+#include "common/system.h"
+#include "engines/util.h"
+#include "graphics/surface.h"
+#include "mysticpalace/actionpack_level.h"
+
+namespace MysticPalace {
+
+static const uint32 kDisplayWidth = 640;
+static const uint32 kDisplayHeight = 480;
+static const uint32 kVideoFPS = 15;
+
+MysticPalaceEngine::MysticPalaceEngine(OSystem *system) : Engine(system) {}
+
+Common::Error MysticPalaceEngine::run() {
+	const Common::FSNode root(ConfMan.getPath("path"));
+	const ActionPackResources resources(root);
+	if (!resources.loadProgram(_program))
+		return Common::Error(Common::kReadingFailed, "ActionPack.API");
+
+	const Graphics::PixelFormat rgb565(2, 5, 6, 5, 0, 11, 5, 0, 0);
+	initGraphics(kDisplayWidth, kDisplayHeight, &rgb565);
+	_mouse = _eventMan->getMousePos();
+	ActionPackVM vm(_program);
+	return runScript(resources, vm, nullptr);
+}
+
+bool MysticPalaceEngine::setPlayerValue(const Common::String &name, int32 value) {
+	if (name == "SetShieldValue")
+		_player.shield = value;
+	else if (name == "SetShieldIncrement")
+		_player.shieldIncrement = value;
+	else if (name == "SetGeneratorValue")
+		_player.generator = value;
+	else if (name == "SetGeneratorIncrement")
+		_player.generatorIncrement = value;
+	else if (name == "APISetGeneratorDecrementShoot")
+		_player.generatorDecrementShoot = value;
+	else if (name == "SetSmartbombs")
+		_player.smartbombs = value;
+	else
+		return false;
+	return true;
+}
+
+Common::Error MysticPalaceEngine::runScript(const ActionPackResources &resources, ActionPackVM &vm, ActionPackLevel *level) {
+	while (!shouldQuit()) {
+		switch (vm.step()) {
+		case ActionPackVM::kRunning:
+			continue;
+		case ActionPackVM::kReturned:
+			return Common::kNoError;
+		case ActionPackVM::kFault:
+			return Common::Error(Common::kReadingFailed, vm.error());
+		case ActionPackVM::kNativeCall:
+			break;
+		}
+
+		const Common::String name = vm.nativeName();
+		Common::Array<ActionPackVM::Value> args;
+		int32 result = 1;
+		if (vm.nativeArguments(1, args) && args[0].kind == ActionPackVM::Value::kString &&
+		    uint32(args[0].data) < _program.symbols().size()) {
+			const Common::String &arg = _program.symbols()[args[0].data];
+			if (name == "PlayAPLevel") {
+				const Common::Error status = playLevel(resources, vm, arg, result);
+				if (status.getCode() != Common::kNoError || shouldQuit())
+					return status;
+			} else if (name == "APIPlaySound") {
+				result = level && level->playSound(*_mixer, arg) ? 1 : 0;
+			} else if (name == "APISetScene" && level) {
+				result = level->enterScene(arg) ? 1 : 0;
+			} else {
+				return Common::Error(Common::kUnknownError, "ActionPack unimplemented host call: " + name);
+			}
+		} else if (name == "APIEndPlaying" && !args.empty() && args[0].kind == ActionPackVM::Value::kInteger) {
+			result = level ? 1 : 0;
+			if (level)
+				level->end(args[0].data);
+		} else if (args.empty() || args[0].kind != ActionPackVM::Value::kInteger ||
+		           !setPlayerValue(name, args[0].data)) {
+			return Common::Error(Common::kUnknownError, "ActionPack unimplemented or invalid host call: " + name);
+		}
+
+		if (!vm.returnFromNative(result))
+			return Common::Error(Common::kReadingFailed, vm.error());
+	}
+	return Common::kNoError;
+}
+
+Common::Error MysticPalaceEngine::playLevel(const ActionPackResources &resources, ActionPackVM &vm,
+		const Common::String &name, int32 &result) {
+	ActionPackLevel level(resources);
+	if (!level.load(name, ActionPackResources::kTrueColor))
+		return Common::Error(Common::kReadingFailed, "ActionPack could not open level: " + name);
+
+	if (!level.playBackground(*_mixer))
+		return Common::Error(Common::kReadingFailed, "ActionPack could not open background sound for " + name);
+
+	debug(1, "Mystic Palace: entered %s", name.c_str());
+	const Common::Error status = levelLoop(resources, vm, level, result);
+	level.stopSounds(*_mixer);
+	return status;
+}
+
+Common::Error MysticPalaceEngine::levelLoop(const ActionPackResources &resources, ActionPackVM &vm,
+		ActionPackLevel &level, int32 &result) {
+	uint32 previousTime = getTotalPlayTime();
+	uint32 frameTime = 0;
+	bool frameAdvanced = true;
+	draw(level);
+
+	while (!shouldQuit()) {
+		Common::Event event;
+		bool pressed = false;
+		Common::Point click;
+		while (_eventMan->pollEvent(event)) {
+			if (event.type == Common::EVENT_MOUSEMOVE || event.type == Common::EVENT_LBUTTONDOWN) {
+				_mouse = event.mouse;
+				debug(3, "Mystic Palace: pointer at %d,%d", _mouse.x, _mouse.y);
+			}
+			if (event.type == Common::EVENT_LBUTTONDOWN) {
+				pressed = true;
+				click = event.mouse;
+			}
+			if (event.type == Common::EVENT_KEYDOWN && event.kbd.keycode == Common::KEYCODE_F5)
+				openMainMenuDialog();
+			if (event.type == Common::EVENT_SCREEN_CHANGED)
+				draw(level);
+			if (pressed || event.type == Common::EVENT_MOUSEMOVE || shouldQuit())
+				break;
+		}
+		if (shouldQuit())
+			break;
+
+		const uint32 testedFrame = level.frame();
+		const uint32 testedScene = level.sceneGeneration();
+		bool repositioned = false;
+		for (uint32 position = 0; const auto *trigger = level.eventAt(position); ++position) {
+			Common::Point pointer = trigger->trigger == ActionPackProject::Event::kClick && pressed ? click : _mouse;
+			if (level.usesVideoCoordinates()) {
+				pointer.x -= (int(kDisplayWidth) - level.surface()->w) / 2;
+				pointer.y -= (int(kDisplayHeight) - level.surface()->h) / 2;
+			}
+			const auto matched = trigger->matches(testedFrame, frameAdvanced, pressed, pointer.x, pointer.y, true);
+			if (matched == ActionPackProject::Event::kNoMatch)
+				continue;
+			if (matched != ActionPackProject::Event::kMatched)
+				return Common::Error(Common::kUnknownError, "ActionPack unimplemented trigger: " + trigger->name);
+
+			switch (level.apply(*trigger)) {
+			case ActionPackLevel::kChanged:
+				repositioned = true;
+				break;
+			case ActionPackLevel::kEndLevel:
+				result = ActionPackLevel::kCompletedLevel;
+				return Common::kNoError;
+			case ActionPackLevel::kInvokeScript: {
+				ActionPackVM callback(vm, 0);
+				if (!callback.resetFunction(trigger->callback, {}))
+					return Common::Error(Common::kReadingFailed, "ActionPack missing callback: " + trigger->callback);
+				const Common::Error status = runScript(resources, callback, &level);
+				if (status.getCode() != Common::kNoError || shouldQuit())
+					return status;
+				if (level.ended()) {
+					result = level.result();
+					return Common::kNoError;
+				}
+				break;
+			}
+			case ActionPackLevel::kInvalidTarget:
+			case ActionPackLevel::kUnsupportedAction:
+				return Common::Error(Common::kUnknownError, "ActionPack invalid or unimplemented event: " + trigger->name);
+			}
+		}
+
+		const uint32 now = getTotalPlayTime();
+		frameTime += MIN<uint32>(now - previousTime, 1000) * kVideoFPS;
+		previousTime = now;
+		frameAdvanced = level.frame() != testedFrame || level.sceneGeneration() != testedScene;
+		if (repositioned || frameAdvanced)
+			draw(level);
+
+		if (!frameAdvanced && frameTime >= 1000) {
+			frameTime -= 1000;
+			const auto next = level.advance();
+			if (next == ActionPackLevel::kVideoError)
+				return Common::Error(Common::kReadingFailed, "ActionPack could not decode a video frame");
+			frameAdvanced = next != ActionPackLevel::kStationary;
+			if (next == ActionPackLevel::kFrameReady)
+				draw(level);
+		}
+
+		_system->delayMillis(frameTime < 1000 ? 5 : 1);
+	}
+	return Common::kNoError;
+}
+
+void MysticPalaceEngine::draw(ActionPackLevel &level) {
+	const Graphics::Surface *surface = level.surface();
+	if (!surface)
+		return;
+
+	const Graphics::PixelFormat format = _system->getScreenFormat();
+	Graphics::Surface *converted = nullptr;
+	if (surface->format != format) {
+		converted = surface->convertTo(format, level.palette());
+		surface = converted;
+	}
+
+	_system->fillScreen(0);
+	const int x = (int(kDisplayWidth) - surface->w) / 2;
+	const int y = (int(kDisplayHeight) - surface->h) / 2;
+	_system->copyRectToScreen(surface->getPixels(), surface->pitch, x, y, surface->w, surface->h);
+	_system->updateScreen();
+
+	if (converted) {
+		converted->free();
+		delete converted;
+	}
+}
+
+} // End of namespace MysticPalace

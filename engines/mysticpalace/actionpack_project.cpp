@@ -222,6 +222,7 @@ bool ActionPackProject::load(Common::SeekableReadStream &stream) {
 		    !readName(scene + 0x22, nameWidth, item.filmSegment) ||
 		    !readName(scene + 0x40, nameWidth, item.enemySet))
 			return false;
+		item.mode = READ_LE_UINT32(scene + 0x7c);
 	}
 
 	byte background[8 + nameWidth];

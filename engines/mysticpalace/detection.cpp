@@ -32,12 +32,12 @@ static const PlainGameDescriptor games[] = {
 static const ADGameDescription descriptions[] = {
 	{
 		"mysticpalace",
-		"ActionPack runtime support is under development",
+		nullptr,
 		AD_ENTRY2s("mystery.ged", "901f6411993826d7fc836617aa5dc20e", 1112,
 		           "mystery/data/actionpack.api", "d4acab8e2e75a0b1313f124a93f4ab9b", 2355124),
 		Common::UNK_LANG,
 		Common::kPlatformWindows,
-		ADGF_UNSUPPORTED,
+		ADGF_UNSTABLE,
 		GUIO0()
 	},
 	AD_TABLE_END_MARKER

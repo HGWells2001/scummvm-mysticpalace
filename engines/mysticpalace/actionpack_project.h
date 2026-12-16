@@ -82,6 +82,7 @@ public:
 		Common::String name;
 		Common::String filmSegment;
 		Common::String enemySet;
+		uint32 mode;
 	};
 
 	bool load(Common::SeekableReadStream &stream);
