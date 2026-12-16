@@ -1,6 +1,6 @@
 MODULE := engines/mysticpalace
 
-MODULE_OBJS = actionpack_program.o metaengine.o
+MODULE_OBJS = actionpack_program.o actionpack_project.o actionpack_resources.o metaengine.o
 
 ifeq ($(ENABLE_MYSTICPALACE), DYNAMIC_PLUGIN)
 PLUGIN := 1
