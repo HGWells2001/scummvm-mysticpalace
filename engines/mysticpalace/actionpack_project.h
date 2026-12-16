@@ -96,6 +96,7 @@ public:
 		Common::String scene;
 		Common::String callback;
 		Common::String targetScene;
+		Common::String targetSound;
 		uint32 trigger;
 		uint32 firstFrame;
 		uint32 lastFrame;

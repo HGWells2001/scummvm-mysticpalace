@@ -244,6 +244,8 @@ bool ActionPackProject::load(Common::SeekableReadStream &stream) {
 			return false;
 		if (item.action == 4 && !readName(event + 0x8a, nameWidth, item.callback))
 			return false;
+		if (item.action == 5 && !readName(event + 0x6c, nameWidth, item.targetSound))
+			return false;
 	}
 
 	if (!reader.readCount(count, 0x26))

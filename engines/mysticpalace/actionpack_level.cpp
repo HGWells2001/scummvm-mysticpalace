@@ -140,6 +140,7 @@ ActionPackLevel::EventResult ActionPackLevel::apply(const ActionPackProject::Eve
 	case 2: return kEndLevel;
 	case 3: return resetTimer(event.targetFrame, now) ? kTimerReset : kInvalidTarget;
 	case 4: return kInvokeScript;
+	case 5: return kPlaySound;
 	default: return kUnsupportedAction;
 	}
 }
@@ -155,7 +156,7 @@ const ActionPackProject::Event *ActionPackLevel::eventAt(uint32 position) const 
 	return nullptr;
 }
 
-bool ActionPackLevel::playSound(Audio::Mixer &mixer, const Common::String &name, bool background) {
+bool ActionPackLevel::playSound(Audio::Mixer &mixer, const Common::String &name, SoundPlayback kind) {
 	for (const ActionPackProject::Sound &sound : _project.sounds()) {
 		if (sound.name != name)
 			continue;
@@ -166,16 +167,17 @@ bool ActionPackLevel::playSound(Audio::Mixer &mixer, const Common::String &name,
 
 		Audio::SoundHandle &handle = _sounds[name];
 		mixer.stopHandle(handle);
-		Audio::AudioStream *playback = background && sound.loop ? Audio::makeLoopingAudioStream(stream, 0) : stream;
-		mixer.playStream(background ? Audio::Mixer::kMusicSoundType : Audio::Mixer::kSFXSoundType, &handle, playback);
+		Audio::AudioStream *playback = kind != kOneShotEffect && sound.loop ? Audio::makeLoopingAudioStream(stream, 0) : stream;
+		mixer.playStream(kind == kBackgroundMusic ? Audio::Mixer::kMusicSoundType : Audio::Mixer::kSFXSoundType, &handle, playback);
 		return true;
 	}
-	return false;
+	// An unresolved background falls back to the default sound, which has no stream on the original CD.
+	return kind == kBackgroundMusic;
 }
 
 bool ActionPackLevel::playBackground(Audio::Mixer &mixer) {
 	const Common::String &name = _project.backgroundSound();
-	return name.empty() || playSound(mixer, name, true);
+	return name.empty() || playSound(mixer, name, kBackgroundMusic);
 }
 
 void ActionPackLevel::stopSounds(Audio::Mixer &mixer) {

@@ -50,6 +50,7 @@ private:
 	ActionPackVM *_menuVM = nullptr;
 	ActionPackLevel *_menuLevel = nullptr;
 	int _startupSlot = -1;
+	uint32 _randomState = 1;
 	Graphics::ManagedSurface _canvas;
 
 	struct PlayerState {

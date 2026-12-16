@@ -26,6 +26,7 @@
 #include "common/events.h"
 #include "common/stream.h"
 #include "common/system.h"
+#include "common/util.h"
 #include "engines/util.h"
 #include "graphics/surface.h"
 #include "graphics/cursorman.h"
@@ -152,7 +153,22 @@ Common::Error MysticPalaceEngine::runScript(const ActionPackResources &resources
 		const Common::String name = vm.nativeName();
 		Common::Array<ActionPackVM::Value> args;
 		int32 result = 1;
-		if (name == "APIopen" && vm.nativeArguments(3, args)) {
+		if (name == "srand") {
+			TimeDate time;
+			_system->getTimeAndDate(time);
+			_randomState = ConfMan.hasKey("random_seed") ? ConfMan.getInt("random_seed") :
+				static_cast<uint32>(Common::DateTime::dateTimeToInt64(time));
+			result = 0;
+		} else if (name == "rand" && vm.nativeArguments(2, args) &&
+		           args[0].kind == ActionPackVM::Value::kInteger && args[1].kind == ActionPackVM::Value::kInteger) {
+			// Mystery.exe uses the MSVCRT generator and scales to [min, max]
+			// by dividing by RAND_MAX before truncating toward zero.
+			_randomState = _randomState * 214013U + 2531011U;
+			const uint32 sample = (_randomState >> 16) & 0x7fff;
+			const int32 span = static_cast<int32>(uint32(args[1].data) - uint32(args[0].data));
+			const int64 scaled = static_cast<int64>((sample / 32767.0) * span);
+			result = static_cast<int32>(uint32(args[0].data) + uint32(scaled));
+		} else if (name == "APIopen" && vm.nativeArguments(3, args)) {
 			progressOpen = canSaveGameStateCurrently() && args[0].kind == ActionPackVM::Value::kString &&
 				uint32(args[0].data) < _program.symbols().size() &&
 				_program.symbols()[args[0].data].equalsIgnoreCase("c:\\Mystery.sav") &&
@@ -311,6 +327,8 @@ Common::Error MysticPalaceEngine::levelLoop(const ActionPackResources &resources
 				result = ActionPackLevel::kCompletedLevel;
 				return Common::kNoError;
 			case ActionPackLevel::kInvokeScript: {
+				if (trigger->callback.empty())
+					break;
 				repositioned = true;
 				ActionPackVM callback(vm, 0);
 				if (!callback.resetFunction(trigger->callback, {}))
@@ -324,6 +342,11 @@ Common::Error MysticPalaceEngine::levelLoop(const ActionPackResources &resources
 				}
 				break;
 			}
+			case ActionPackLevel::kPlaySound:
+				debug(2, "Mystic Palace: event sound %s at frame %u", trigger->targetSound.c_str(), testedFrame);
+				if (!level.playSound(*_mixer, trigger->targetSound, ActionPackLevel::kEventEffect))
+					return Common::Error(Common::kReadingFailed, "ActionPack could not play event sound: " + trigger->targetSound);
+				break;
 			case ActionPackLevel::kInvalidTarget:
 			case ActionPackLevel::kUnsupportedAction:
 				return Common::Error(Common::kUnknownError, "ActionPack invalid or unimplemented event: " + trigger->name);

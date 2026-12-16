@@ -35,7 +35,7 @@ namespace MysticPalace {
 class ActionPackLevel {
 public:
 	enum Advance { kFrameReady, kBoundary, kFinished, kStationary, kVideoError };
-	enum EventResult { kChanged, kTimerReset, kEndLevel, kInvokeScript, kUnsupportedAction, kInvalidTarget };
+	enum EventResult { kChanged, kTimerReset, kEndLevel, kInvokeScript, kPlaySound, kUnsupportedAction, kInvalidTarget };
 
 	// ActionPack action 2 ends PlayAPLevel with this return value.
 	enum { kCompletedLevel = 3 };
@@ -62,7 +62,8 @@ public:
 	const Graphics::Surface *surface() const { return _surface; }
 	const byte *palette() { return _decoder.getPalette(); }
 	const ActionPackProject::Event *eventAt(uint32 position) const;
-	bool playSound(Audio::Mixer &mixer, const Common::String &name, bool background = false);
+	enum SoundPlayback { kOneShotEffect, kEventEffect, kBackgroundMusic };
+	bool playSound(Audio::Mixer &mixer, const Common::String &name, SoundPlayback kind = kOneShotEffect);
 	bool playBackground(Audio::Mixer &mixer);
 	void stopSounds(Audio::Mixer &mixer);
 	bool setObjectPosition(const Common::String &name, int32 x, int32 y);
