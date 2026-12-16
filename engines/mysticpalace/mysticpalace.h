@@ -23,6 +23,7 @@
 #define MYSTICPALACE_ENGINE_H
 
 #include "engines/engine.h"
+#include "graphics/managed_surface.h"
 #include "mysticpalace/actionpack_program.h"
 #include "mysticpalace/actionpack_vm.h"
 
@@ -40,6 +41,7 @@ public:
 private:
 	ActionPackProgram _program;
 	Common::Point _mouse;
+	Graphics::ManagedSurface _canvas;
 
 	struct PlayerState {
 		int32 shield = 0;

@@ -23,6 +23,7 @@
 
 #include "audio/audiostream.h"
 #include "common/debug.h"
+#include "image/bmp.h"
 
 namespace MysticPalace {
 
@@ -34,9 +35,16 @@ bool ActionPackLevel::load(const Common::String &fileName, ActionPackResources::
 	_segment = nullptr;
 	_surface = nullptr;
 	_decoder.close();
+	_sprites.clear();
+	_objects.clear();
+	_animationStarted = false;
+	_shotType = nullptr;
+	_mode = mode;
 	if (!_resources.loadProject(fileName, _project) || !_resources.loadVideo(_project.video(), mode, _decoder))
 		return false;
 
+	_objects.resize(_project.objects().size());
+	setShotType(_project.initialShotType());
 	return enterScene(_project.initialScene());
 }
 
@@ -79,7 +87,10 @@ ActionPackLevel::Advance ActionPackLevel::advance() {
 	if (!_segment)
 		return kVideoError;
 	const bool reverse = _segment->firstFrame > _segment->lastFrame;
-	if ((reverse && _frame <= _segment->lastFrame) || (!reverse && _frame >= _segment->lastFrame))
+	if (_scene->mode == 0 && (atVideoEnd() || (reverse && _frame == 0)))
+		return kFinished;
+	if (_scene->mode != 0 && ((reverse && _frame <= _segment->lastFrame) ||
+	                         (!reverse && _frame >= _segment->lastFrame)))
 		return kStationary;
 
 	if (reverse)
@@ -147,6 +158,131 @@ void ActionPackLevel::stopSounds(Audio::Mixer &mixer) {
 	for (const auto &sound : _sounds)
 		mixer.stopHandle(sound._value);
 	_sounds.clear();
+}
+
+int ActionPackLevel::findActiveObject(const Common::String &name) const {
+	if (!_scene)
+		return -1;
+	for (uint32 i = 0; i < _project.objects().size(); ++i) {
+		const auto &object = _project.objects()[i];
+		if (object.name == name && object.enemySet == _scene->enemySet)
+			return i;
+	}
+	return -1;
+}
+
+bool ActionPackLevel::setObjectPosition(const Common::String &name, int32 x, int32 y) {
+	const int index = findActiveObject(name);
+	if (index < 0)
+		return false;
+	ObjectState &state = _objects[index];
+	state.moved = true;
+	state.x = x;
+	state.y = y;
+	return true;
+}
+
+bool ActionPackLevel::enableObject(const Common::String &name, int32 state) {
+	const int index = findActiveObject(name);
+	if (index < 0)
+		return false;
+	_objects[index].enabled = state != 0;
+	return true;
+}
+
+bool ActionPackLevel::setShotType(const Common::String &name) {
+	const auto *shot = _project.findShotType(name);
+	if (!shot)
+		return false;
+	_shotType = shot;
+	return true;
+}
+
+const Graphics::ManagedSurface *ActionPackLevel::image(const ActionPackProject::ImageGroup &group,
+		const Graphics::PixelFormat &format, uint32 elapsed) {
+	if (group.frames.empty())
+		return nullptr;
+
+	uint32 index = 0;
+	if ((group.flags & 3) == 3 && group.interval)
+		index = (elapsed / group.interval) % group.frames.size();
+
+	const auto &name = group.frames[index];
+	auto found = _sprites.find(name);
+	if (found != _sprites.end() && found->_value->format == format)
+		return found->_value.get();
+
+	Image::BitmapDecoder decoder;
+	if (!_resources.loadBitmap(name, _mode, decoder) || !decoder.getSurface()) {
+		warning("Mystic Palace: could not read sprite %s", name.c_str());
+		return nullptr;
+	}
+	Common::SharedPtr<Graphics::ManagedSurface> sprite(new Graphics::ManagedSurface());
+	sprite->copyFrom(*decoder.getSurface());
+	if (sprite->format != format)
+		sprite->convertToInPlace(format, decoder.getPalette().data(), 256);
+	_sprites[name] = sprite;
+	return sprite.get();
+}
+
+void ActionPackLevel::drawSprite(Graphics::ManagedSurface &target, const Graphics::ManagedSurface &sprite,
+		const ActionPackProject::ImageGroup &group, const Common::Rect &rect) {
+	const uint32 key = sprite.format.RGBToColor(group.key[0], group.key[1], group.key[2]);
+	target.transBlitFrom(static_cast<const Graphics::Surface &>(sprite),
+		Common::Rect(sprite.w, sprite.h), rect, key);
+}
+
+void ActionPackLevel::drawOverlays(Graphics::ManagedSurface &area, Common::Point pointer, uint32 now) {
+	if (!usesVideoCoordinates())
+		return;
+	if (!_animationStarted) {
+		_animationStart = now;
+		_animationStarted = true;
+	}
+	const uint32 elapsed = now - _animationStart;
+	const int scale = _mode == ActionPackResources::kTrueColor ? 2 : 1;
+	bool overObject = false;
+	for (uint32 i = 0; i < _project.objects().size(); ++i) {
+		const auto &object = _project.objects()[i];
+		const ObjectState &state = _objects[i];
+		const uint32 index = _frame - object.first;
+		if (!state.enabled || object.enemySet != _scene->enemySet || index >= object.frames.size())
+			continue;
+
+		const auto &frame = object.frames[index];
+		if (!frame.visible || frame.group >= object.groups.size())
+			continue;
+		const int64 deltaX = state.moved ? int64(state.x) - int64(frame.anchorX) * scale : 0;
+		const int64 deltaY = state.moved ? int64(state.y) - int64(frame.anchorY) * scale : 0;
+		const int64 left = int64(frame.rect[0]) * scale + deltaX;
+		const int64 top = int64(frame.rect[1]) * scale + deltaY;
+		const int64 right = int64(frame.rect[2]) * scale + deltaX;
+		const int64 bottom = int64(frame.rect[3]) * scale + deltaY;
+		if (left < -32768 || top < -32768 || right > 32767 || bottom > 32767 ||
+		    left >= right || top >= bottom || right <= 0 || bottom <= 0 || left >= area.w || top >= area.h)
+			continue;
+
+		const Common::Rect rect(left, top, right, bottom);
+		overObject |= rect.contains(pointer);
+		const auto *group = _project.findImageGroup(object.groups[frame.group]);
+		if (group) {
+			if (const auto *sprite = image(*group, area.format, elapsed))
+				drawSprite(area, *sprite, *group, rect);
+		}
+	}
+
+	if (!_shotType || !Common::Rect(area.w, area.h).contains(pointer))
+		return;
+
+	const Common::String &name = _shotType->useHover && overObject ? _shotType->hoverCursor : _shotType->cursor;
+	const auto *group = _project.findImageGroup(name);
+	if (group) {
+		if (const auto *sprite = image(*group, area.format, elapsed)) {
+			const int x = CLIP<int>(pointer.x - sprite->w / 2, 0, MAX(0, area.w - sprite->w));
+			const int y = CLIP<int>(pointer.y - sprite->h / 2, 0, MAX(0, area.h - sprite->h));
+			drawSprite(area, *sprite, *group, Common::Rect(x, y, x + sprite->w, y + sprite->h));
+		}
+	}
 }
 
 } // End of namespace MysticPalace

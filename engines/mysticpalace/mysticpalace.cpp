@@ -27,6 +27,7 @@
 #include "common/system.h"
 #include "engines/util.h"
 #include "graphics/surface.h"
+#include "graphics/cursorman.h"
 #include "mysticpalace/actionpack_level.h"
 
 namespace MysticPalace {
@@ -47,7 +48,11 @@ Common::Error MysticPalaceEngine::run() {
 	initGraphics(kDisplayWidth, kDisplayHeight, &rgb565);
 	_mouse = _eventMan->getMousePos();
 	ActionPackVM vm(_program);
-	return runScript(resources, vm, nullptr);
+	const bool cursorWasVisible = CursorMan.isVisible();
+	CursorMan.showMouse(false);
+	const Common::Error status = runScript(resources, vm, nullptr);
+	CursorMan.showMouse(cursorWasVisible);
+	return status;
 }
 
 bool MysticPalaceEngine::setPlayerValue(const Common::String &name, int32 value) {
@@ -84,7 +89,18 @@ Common::Error MysticPalaceEngine::runScript(const ActionPackResources &resources
 		const Common::String name = vm.nativeName();
 		Common::Array<ActionPackVM::Value> args;
 		int32 result = 1;
-		if (vm.nativeArguments(1, args) && args[0].kind == ActionPackVM::Value::kString &&
+		if (name == "APISetObjectPos" && vm.nativeArguments(3, args) &&
+		    args[0].kind == ActionPackVM::Value::kString && uint32(args[0].data) < _program.symbols().size() &&
+		    args[1].kind == ActionPackVM::Value::kInteger && args[2].kind == ActionPackVM::Value::kInteger) {
+			result = level && level->setObjectPosition(_program.symbols()[args[0].data], args[1].data, args[2].data);
+		} else if (name == "APIEnableObject" && vm.nativeArguments(2, args) &&
+		           args[0].kind == ActionPackVM::Value::kInteger && args[1].kind == ActionPackVM::Value::kString &&
+		           uint32(args[1].data) < _program.symbols().size()) {
+			result = level && level->enableObject(_program.symbols()[args[1].data], args[0].data);
+		} else if (name == "APIDEBUGPrint" && vm.nativeArguments(2, args)) {
+			// The shipped Mystery.exe returns 1 without printing.
+			result = 1;
+		} else if (vm.nativeArguments(1, args) && args[0].kind == ActionPackVM::Value::kString &&
 		    uint32(args[0].data) < _program.symbols().size()) {
 			const Common::String &arg = _program.symbols()[args[0].data];
 			if (name == "PlayAPLevel") {
@@ -93,6 +109,8 @@ Common::Error MysticPalaceEngine::runScript(const ActionPackResources &resources
 					return status;
 			} else if (name == "APIPlaySound") {
 				result = level && level->playSound(*_mixer, arg) ? 1 : 0;
+			} else if (name == "APISetShootType") {
+				result = level && level->setShotType(arg) ? 1 : 0;
 			} else if (name == "APISetScene" && level) {
 				result = level->enterScene(arg) ? 1 : 0;
 			} else {
@@ -138,15 +156,21 @@ Common::Error MysticPalaceEngine::levelLoop(const ActionPackResources &resources
 	while (!shouldQuit()) {
 		Common::Event event;
 		bool pressed = false;
+		bool pointerMoved = false;
 		Common::Point click;
 		while (_eventMan->pollEvent(event)) {
 			if (event.type == Common::EVENT_MOUSEMOVE || event.type == Common::EVENT_LBUTTONDOWN) {
 				_mouse = event.mouse;
+				pointerMoved = true;
 				debug(3, "Mystic Palace: pointer at %d,%d", _mouse.x, _mouse.y);
 			}
 			if (event.type == Common::EVENT_LBUTTONDOWN) {
 				pressed = true;
 				click = event.mouse;
+			}
+			if (event.type == Common::EVENT_KEYDOWN && event.kbd.keycode == Common::KEYCODE_ESCAPE) {
+				result = 1;
+				return Common::kNoError;
 			}
 			if (event.type == Common::EVENT_KEYDOWN && event.kbd.keycode == Common::KEYCODE_F5)
 				openMainMenuDialog();
@@ -181,6 +205,7 @@ Common::Error MysticPalaceEngine::levelLoop(const ActionPackResources &resources
 				result = ActionPackLevel::kCompletedLevel;
 				return Common::kNoError;
 			case ActionPackLevel::kInvokeScript: {
+				repositioned = true;
 				ActionPackVM callback(vm, 0);
 				if (!callback.resetFunction(trigger->callback, {}))
 					return Common::Error(Common::kReadingFailed, "ActionPack missing callback: " + trigger->callback);
@@ -199,20 +224,29 @@ Common::Error MysticPalaceEngine::levelLoop(const ActionPackResources &resources
 			}
 		}
 
+		if (level.atVideoEnd()) {
+			result = 0;
+			return Common::kNoError;
+		}
+
 		const uint32 now = getTotalPlayTime();
 		frameTime += MIN<uint32>(now - previousTime, 1000) * kVideoFPS;
 		previousTime = now;
 		frameAdvanced = level.frame() != testedFrame || level.sceneGeneration() != testedScene;
-		if (repositioned || frameAdvanced)
+		if (repositioned || frameAdvanced || (pointerMoved && level.usesVideoCoordinates()))
 			draw(level);
 
 		if (!frameAdvanced && frameTime >= 1000) {
 			frameTime -= 1000;
 			const auto next = level.advance();
+			if (next == ActionPackLevel::kFinished) {
+				result = 0;
+				return Common::kNoError;
+			}
 			if (next == ActionPackLevel::kVideoError)
 				return Common::Error(Common::kReadingFailed, "ActionPack could not decode a video frame");
 			frameAdvanced = next != ActionPackLevel::kStationary;
-			if (next == ActionPackLevel::kFrameReady)
+			if (next == ActionPackLevel::kFrameReady || (next == ActionPackLevel::kStationary && level.usesVideoCoordinates()))
 				draw(level);
 		}
 
@@ -227,22 +261,28 @@ void MysticPalaceEngine::draw(ActionPackLevel &level) {
 		return;
 
 	const Graphics::PixelFormat format = _system->getScreenFormat();
-	Graphics::Surface *converted = nullptr;
-	if (surface->format != format) {
-		converted = surface->convertTo(format, level.palette());
-		surface = converted;
-	}
+	if (_canvas.w != kDisplayWidth || _canvas.h != kDisplayHeight || _canvas.format != format)
+		_canvas.create(kDisplayWidth, kDisplayHeight, format);
 
-	_system->fillScreen(0);
 	const int x = (int(kDisplayWidth) - surface->w) / 2;
 	const int y = (int(kDisplayHeight) - surface->h) / 2;
-	_system->copyRectToScreen(surface->getPixels(), surface->pitch, x, y, surface->w, surface->h);
-	_system->updateScreen();
+	if (x < 0 || y < 0)
+		return;
 
-	if (converted) {
+	_canvas.clear();
+	Graphics::ManagedSurface area(_canvas, Common::Rect(x, y, x + surface->w, y + surface->h));
+	if (surface->format == format) {
+		area.blitFrom(*surface);
+	} else {
+		Graphics::Surface *converted = surface->convertTo(format, level.palette());
+		area.blitFrom(*converted);
 		converted->free();
 		delete converted;
 	}
+
+	level.drawOverlays(area, Common::Point(_mouse.x - x, _mouse.y - y), getTotalPlayTime());
+	_system->copyRectToScreen(_canvas.getPixels(), _canvas.pitch, 0, 0, _canvas.w, _canvas.h);
+	_system->updateScreen();
 }
 
 } // End of namespace MysticPalace

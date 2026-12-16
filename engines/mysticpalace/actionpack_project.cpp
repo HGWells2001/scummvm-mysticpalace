@@ -123,6 +123,8 @@ bool ActionPackProject::load(Common::SeekableReadStream &stream) {
 	if (!reader.seek(0) || !reader.read(header, sizeof(header)) ||
 	    memcmp(header, signature, sizeof(header)) || !reader.seek(0x1f2) ||
 	    !reader.read(initialScene, nameWidth) || !readName(initialScene, nameWidth, project._initialScene) ||
+	    !reader.seek(0x210) || !reader.read(initialScene, nameWidth) ||
+	    !readName(initialScene, nameWidth, project._initialShotType) ||
 	    !reader.seek(0x41c) ||
 	    !reader.read(path, sizeof(path)) || !readFileName(path, sizeof(path), project._video) ||
 	    !reader.seek(0xbd8))
@@ -136,6 +138,9 @@ bool ActionPackProject::load(Common::SeekableReadStream &stream) {
 	for (ImageGroup &group : project._images) {
 		if (!reader.readRecord(image, sizeof(image)) || !readName(image + 4, nameWidth, group.name))
 			return false;
+		memcpy(group.key, image + 0x23, sizeof(group.key));
+		group.flags = READ_LE_UINT32(image + 0x28);
+		group.interval = READ_LE_UINT32(image + 0x30);
 		const uint32 frames = READ_LE_UINT32(image + 0x2c);
 		if (frames > reader.remaining() / pathWidth)
 			return false;
@@ -158,7 +163,19 @@ bool ActionPackProject::load(Common::SeekableReadStream &stream) {
 		item.loop = (READ_LE_UINT32(sound + 4) & 1) != 0;
 	}
 
-	if (!reader.skipRecords(0x1e8) || !reader.skipRecords(0x1e4))
+	byte shotType[0x1e8];
+	if (!reader.readCount(count, sizeof(shotType)))
+		return false;
+	project._shotTypes.resize(count);
+	for (ShotType &shot : project._shotTypes) {
+		if (!reader.readRecord(shotType, sizeof(shotType)) ||
+		    !readName(shotType + 4, nameWidth, shot.name) ||
+		    !readName(shotType + 0x48, nameWidth, shot.cursor) ||
+		    !readName(shotType + 0x11e, nameWidth, shot.hoverCursor))
+			return false;
+		shot.useHover = (READ_LE_UINT32(shotType + 0x13c) & 1) != 0;
+	}
+	if (!reader.skipRecords(0x1e4))
 		return false;
 
 	byte film[0xf8];
@@ -172,16 +189,40 @@ bool ActionPackProject::load(Common::SeekableReadStream &stream) {
 		segment.lastFrame = READ_LE_UINT32(film + 0x28);
 	}
 
-	byte object[0x68];
-	if (!reader.skipRecords(0x10c) || !reader.readCount(count, 0x182))
+	byte object[0x138];
+	byte transform[0x2c];
+	if (!reader.skipRecords(0x10c) || !reader.readCount(count, sizeof(object) + sizeof(transform)))
 		return false;
-	for (uint32 i = 0; i < count; ++i) {
-		if (!reader.read(object, sizeof(object)))
+	project._objects.resize(count);
+	for (Object &item : project._objects) {
+		if (!reader.read(object, sizeof(object)) ||
+		    !readName(object + 4, nameWidth, item.name) ||
+		    !readName(object + 0x40, nameWidth, item.enemySet))
 			return false;
-		const uint32 first = READ_LE_UINT32(object + 0x60);
+		item.first = READ_LE_UINT32(object + 0x60);
 		const uint32 last = READ_LE_UINT32(object + 0x64);
-		if (last < first || !reader.skip(0x182 - sizeof(object) + uint64(last - first) * 0x2c))
+		const uint32 groups = READ_LE_UINT32(object + 0x68);
+		const uint64 frames = uint64(last) - item.first + 1;
+		if (last < item.first || frames * sizeof(transform) + uint64(groups) * nameWidth > reader.remaining())
 			return false;
+
+		item.frames.resize(frames);
+		for (ObjectFrame &frame : item.frames) {
+			if (!reader.read(transform, sizeof(transform)))
+				return false;
+			frame.anchorX = static_cast<int32>(READ_LE_UINT32(transform + 4));
+			frame.anchorY = static_cast<int32>(READ_LE_UINT32(transform + 8));
+			for (uint32 i = 0; i < 4; ++i)
+				frame.rect[i] = static_cast<int32>(READ_LE_UINT32(transform + 0xc + 4 * i));
+			frame.group = READ_LE_UINT32(transform + 0x1c);
+			frame.visible = READ_LE_UINT32(transform + 0x24) != 0;
+		}
+		item.groups.resize(groups);
+		byte name[nameWidth];
+		for (Common::String &group : item.groups) {
+			if (!reader.read(name, nameWidth) || !readName(name, nameWidth, group))
+				return false;
+		}
 	}
 
 	byte event[0x258];
@@ -231,6 +272,9 @@ bool ActionPackProject::load(Common::SeekableReadStream &stream) {
 		return false;
 
 	_initialScene = project._initialScene;
+	_initialShotType = project._initialShotType;
+	_shotTypes.swap(project._shotTypes);
+	_objects.swap(project._objects);
 	_video = project._video;
 	_backgroundSound = project._backgroundSound;
 	_images.swap(project._images);
@@ -274,6 +318,22 @@ const ActionPackProject::FilmSegment *ActionPackProject::findFilmSegment(const C
 	for (const FilmSegment &segment : _filmSegments) {
 		if (segment.name == name)
 			return &segment;
+	}
+	return nullptr;
+}
+
+const ActionPackProject::ImageGroup *ActionPackProject::findImageGroup(const Common::String &name) const {
+	for (const ImageGroup &group : _images) {
+		if (group.name == name)
+			return &group;
+	}
+	return nullptr;
+}
+
+const ActionPackProject::ShotType *ActionPackProject::findShotType(const Common::String &name) const {
+	for (const ShotType &shot : _shotTypes) {
+		if (shot.name == name)
+			return &shot;
 	}
 	return nullptr;
 }

@@ -36,6 +36,32 @@ public:
 	struct ImageGroup {
 		Common::String name;
 		Common::Array<Common::String> frames;
+		byte key[3];
+		uint32 flags;
+		uint32 interval;
+	};
+
+	struct ShotType {
+		Common::String name;
+		Common::String cursor;
+		Common::String hoverCursor;
+		bool useHover;
+	};
+
+	struct ObjectFrame {
+		int32 anchorX;
+		int32 anchorY;
+		int32 rect[4];
+		uint32 group;
+		bool visible;
+	};
+
+	struct Object {
+		Common::String name;
+		Common::String enemySet;
+		Common::Array<Common::String> groups;
+		Common::Array<ObjectFrame> frames;
+		uint32 first;
 	};
 
 	struct Sound {
@@ -88,6 +114,10 @@ public:
 	bool load(Common::SeekableReadStream &stream);
 
 	const Common::String &initialScene() const { return _initialScene; }
+	const Common::String &initialShotType() const { return _initialShotType; }
+	const Common::Array<Object> &objects() const { return _objects; }
+	const ImageGroup *findImageGroup(const Common::String &name) const;
+	const ShotType *findShotType(const Common::String &name) const;
 	const Common::String &video() const { return _video; }
 	const Common::String &backgroundSound() const { return _backgroundSound; }
 	const Common::Array<ImageGroup> &images() const { return _images; }
@@ -102,6 +132,9 @@ public:
 private:
 	Common::String _video;
 	Common::String _initialScene;
+	Common::String _initialShotType;
+	Common::Array<ShotType> _shotTypes;
+	Common::Array<Object> _objects;
 	Common::String _backgroundSound;
 	Common::Array<ImageGroup> _images;
 	Common::Array<Sound> _sounds;
