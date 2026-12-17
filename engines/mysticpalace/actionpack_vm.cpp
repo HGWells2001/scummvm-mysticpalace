@@ -21,6 +21,8 @@
 
 #include "mysticpalace/actionpack_vm.h"
 
+#include "common/algorithm.h"
+#include "common/stream.h"
 #include "mysticpalace/actionpack_program.h"
 
 namespace MysticPalace {
@@ -365,6 +367,90 @@ bool ActionPackVM::restoreProgress(const Progress &progress) {
 	// though it controls both reward selection and the finale.
 	_stack[_frames.back().base + 2] = Value(solved);
 	return true;
+}
+
+bool ActionPackVM::saveLevelCall(Common::WriteStream &stream) const {
+	if (_globals != _stack || nativeName() != "PlayAPLevel")
+		return false;
+	stream.writeUint32LE(_pc);
+	stream.writeUint32LE(_sp);
+	stream.writeUint16LE(_frames.size());
+	for (const Frame &frame : _frames) {
+		stream.writeUint16LE(frame.base);
+		stream.writeUint32LE(frame.returnPC);
+	}
+	stream.writeUint16LE(_offsets.size());
+	for (int32 offset : _offsets)
+		stream.writeSint32LE(offset);
+	const auto writeValue = [&stream](const Value &value) {
+		stream.writeByte(value.kind);
+		stream.writeSint32LE(value.data);
+	};
+	writeValue(_register101);
+	writeValue(_register102);
+	for (const Value &value : _stack)
+		writeValue(value);
+	return !stream.err();
+}
+
+bool ActionPackVM::loadLevelCall(Common::ReadStream &stream) {
+	assert(_globals == _stack);
+	_pc = stream.readUint32LE();
+	_sp = stream.readUint32LE();
+	const auto &instructions = _program.instructions();
+	if (_pc >= instructions.size() || !_sp || _sp > kStackWords || instructions[_pc].words[0] != kExternalCall)
+		return false;
+	_nativeIndex = instructions[_pc].words[1];
+	_state = kNativeCall;
+	if (_nativeIndex >= _program.functions().size() || nativeName() != "PlayAPLevel")
+		return false;
+	const uint16 frameCount = stream.readUint16LE();
+	if (!frameCount || frameCount > kStackWords)
+		return false;
+	_frames.resize(frameCount);
+	for (Frame &frame : _frames) {
+		frame.base = stream.readUint16LE();
+		frame.returnPC = stream.readUint32LE();
+		if (frame.base >= kStackWords || frame.returnPC >= instructions.size())
+			return false;
+	}
+	const uint16 offsetCount = stream.readUint16LE();
+	if (offsetCount > kStackWords)
+		return false;
+	_offsets.resize(offsetCount);
+	for (int32 &offset : _offsets)
+		offset = stream.readSint32LE();
+	const auto readValue = [this, &stream](Value &value) {
+		const uint8 kind = stream.readByte();
+		const int32 data = stream.readSint32LE();
+		if (kind > Value::kGlobalAddress ||
+		    (kind == Value::kString && uint32(data) >= _program.symbols().size()) ||
+		    (kind >= Value::kAddress && uint32(data) >= kStackWords))
+			return false;
+		value = Value(static_cast<Value::Kind>(kind), data);
+		return true;
+	};
+	if (!readValue(_register101) || !readValue(_register102))
+		return false;
+	for (Value &value : _stack) {
+		if (!readValue(value))
+			return false;
+	}
+	return !stream.err() && !stream.eos() && _stack[_sp - 1].kind == Value::kString;
+}
+
+void ActionPackVM::restoreLevelCall(const ActionPackVM &saved) {
+	assert(_globals == _stack && saved._globals == saved._stack && &_program == &saved._program);
+	Common::copy(saved._stack, saved._stack + kStackWords, _stack);
+	_register101 = saved._register101;
+	_register102 = saved._register102;
+	_sp = saved._sp;
+	_frames = saved._frames;
+	_offsets = saved._offsets;
+	_pc = saved._pc;
+	_nativeIndex = saved._nativeIndex;
+	_state = saved._state;
+	_error.clear();
 }
 
 } // End of namespace MysticPalace

@@ -30,6 +30,11 @@
 #include "mysticpalace/actionpack_resources.h"
 #include "video/avi_decoder.h"
 
+namespace Common {
+class ReadStream;
+class WriteStream;
+}
+
 namespace MysticPalace {
 
 class ActionPackLevel {
@@ -70,6 +75,9 @@ public:
 	bool enableObject(const Common::String &name, int32 state);
 	bool setShotType(const Common::String &name);
 	void drawOverlays(Graphics::ManagedSurface &area, Common::Point pointer, uint32 now);
+	bool saveState(Common::WriteStream &stream, Audio::Mixer &mixer, uint32 now) const;
+	bool loadState(Common::ReadStream &stream);
+	bool resumeState(Audio::Mixer &mixer, uint32 now);
 
 private:
 	struct Timer {
@@ -83,6 +91,17 @@ private:
 		int32 x = 0;
 		int32 y = 0;
 	};
+	struct SoundState {
+		Audio::SoundHandle handle;
+		SoundPlayback kind = kOneShotEffect;
+		uint32 offset = 0;
+	};
+	struct SavedSound {
+		Common::String name;
+		SoundPlayback kind;
+		uint32 offset;
+	};
+	bool playSoundAt(Audio::Mixer &mixer, const Common::String &name, SoundPlayback kind, uint32 offset);
 
 	int findActiveObject(const Common::String &name) const;
 	const Graphics::ManagedSurface *image(const ActionPackProject::ImageGroup &group,
@@ -99,7 +118,8 @@ private:
 	uint32 _animationStart = 0;
 	bool _animationStarted = false;
 	ActionPackResources::DisplayMode _mode = ActionPackResources::kTrueColor;
-	Common::HashMap<Common::String, Audio::SoundHandle> _sounds;
+	Common::HashMap<Common::String, SoundState> _sounds;
+	Common::Array<SavedSound> _savedSounds;
 	const ActionPackProject::Scene *_scene = nullptr;
 	const ActionPackProject::FilmSegment *_segment = nullptr;
 	const Graphics::Surface *_surface = nullptr;

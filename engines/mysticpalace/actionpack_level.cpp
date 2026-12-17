@@ -23,6 +23,7 @@
 
 #include "audio/audiostream.h"
 #include "common/debug.h"
+#include "common/stream.h"
 #include "image/bmp.h"
 
 namespace MysticPalace {
@@ -181,6 +182,10 @@ const ActionPackProject::Event *ActionPackLevel::eventAt(uint32 position) const 
 }
 
 bool ActionPackLevel::playSound(Audio::Mixer &mixer, const Common::String &name, SoundPlayback kind) {
+	return playSoundAt(mixer, name, kind, 0);
+}
+
+bool ActionPackLevel::playSoundAt(Audio::Mixer &mixer, const Common::String &name, SoundPlayback kind, uint32 offset) {
 	for (const ActionPackProject::Sound &sound : _project.sounds()) {
 		if (sound.name != name)
 			continue;
@@ -189,10 +194,24 @@ bool ActionPackLevel::playSound(Audio::Mixer &mixer, const Common::String &name,
 		if (!stream)
 			return false;
 
-		Audio::SoundHandle &handle = _sounds[name];
-		mixer.stopHandle(handle);
-		Audio::AudioStream *playback = kind != kOneShotEffect && sound.loop ? Audio::makeLoopingAudioStream(stream, 0) : stream;
-		mixer.playStream(kind == kBackgroundMusic ? Audio::Mixer::kMusicSoundType : Audio::Mixer::kSFXSoundType, &handle, playback);
+		const bool loop = kind != kOneShotEffect && sound.loop;
+		const uint32 length = stream->getLength().msecs();
+		if (offset && (!length || (!loop && offset >= length))) {
+			delete stream;
+			return true;
+		}
+		if (offset && !stream->seek(Audio::Timestamp(0, offset % length, 1000))) {
+			delete stream;
+			return false;
+		}
+		SoundState &state = _sounds[name];
+		mixer.stopHandle(state.handle);
+		state.kind = kind;
+		state.offset = offset;
+		Audio::AudioStream *playback = stream;
+		if (loop)
+			playback = new Audio::LoopingAudioStream(stream, 0, DisposeAfterUse::YES, false);
+		mixer.playStream(kind == kBackgroundMusic ? Audio::Mixer::kMusicSoundType : Audio::Mixer::kSFXSoundType, &state.handle, playback);
 		return true;
 	}
 	// An unresolved background falls back to the default sound, which has no stream on the original CD.
@@ -206,8 +225,117 @@ bool ActionPackLevel::playBackground(Audio::Mixer &mixer) {
 
 void ActionPackLevel::stopSounds(Audio::Mixer &mixer) {
 	for (const auto &sound : _sounds)
-		mixer.stopHandle(sound._value);
+		mixer.stopHandle(sound._value.handle);
 	_sounds.clear();
+}
+
+bool ActionPackLevel::saveState(Common::WriteStream &stream, Audio::Mixer &mixer, uint32 now) const {
+	const auto writeName = [&stream](const Common::String &name) {
+		stream.writeByte(name.size());
+		stream.write(name.c_str(), name.size());
+	};
+	writeName(_scene->name);
+	stream.writeUint32LE(_frame);
+	writeName(_shotType ? _shotType->name : Common::String());
+	stream.writeByte(_animationStarted);
+	stream.writeUint32LE(now - _animationStart);
+	for (const Timer &timer : _timers) {
+		stream.writeByte(timer.enabled);
+		stream.writeUint32LE(now - timer.start);
+	}
+	stream.writeUint32LE(_objects.size());
+	for (const ObjectState &state : _objects) {
+		stream.writeByte(state.enabled | (state.moved << 1));
+		stream.writeSint32LE(state.x);
+		stream.writeSint32LE(state.y);
+	}
+	Common::Array<SavedSound> sounds;
+	for (const auto &sound : _sounds) {
+		const SoundState &state = sound._value;
+		if (mixer.isSoundHandleActive(state.handle))
+			sounds.push_back({sound._key, state.kind, state.offset + mixer.getSoundElapsedTime(state.handle)});
+	}
+	stream.writeUint16LE(sounds.size());
+	for (const SavedSound &sound : sounds) {
+		writeName(sound.name);
+		stream.writeByte(sound.kind);
+		stream.writeUint32LE(sound.offset);
+	}
+	return !stream.err();
+}
+
+bool ActionPackLevel::loadState(Common::ReadStream &stream) {
+	const auto readName = [&stream](Common::String &name) {
+		char bytes[30];
+		const uint8 length = stream.readByte();
+		if (length > sizeof(bytes) || stream.read(bytes, length) != length || memchr(bytes, 0, length))
+			return false;
+		name = Common::String(bytes, length);
+		return true;
+	};
+	Common::String scene, shotType;
+	if (!readName(scene))
+		return false;
+	const uint32 frame = stream.readUint32LE();
+	if (!readName(shotType) || (!shotType.empty() && !setShotType(shotType)) || !enterScene(scene) || !seek(frame))
+		return false;
+	if (shotType.empty())
+		_shotType = nullptr;
+	const uint8 animationStarted = stream.readByte();
+	if (animationStarted > 1)
+		return false;
+	_animationStarted = animationStarted;
+	_animationStart = stream.readUint32LE();
+	for (Timer &timer : _timers) {
+		const uint8 enabled = stream.readByte();
+		if (enabled > 1)
+			return false;
+		timer.enabled = enabled;
+		timer.start = stream.readUint32LE();
+	}
+	if (stream.readUint32LE() != _objects.size())
+		return false;
+	for (ObjectState &state : _objects) {
+		const uint8 flags = stream.readByte();
+		if (flags > 3)
+			return false;
+		state.enabled = flags & 1;
+		state.moved = flags & 2;
+		state.x = stream.readSint32LE();
+		state.y = stream.readSint32LE();
+	}
+	const uint16 count = stream.readUint16LE();
+	if (count > _project.sounds().size())
+		return false;
+	for (uint16 i = 0; i < count; ++i) {
+		SavedSound sound;
+		if (!readName(sound.name) || sound.name.empty())
+			return false;
+		const uint8 kind = stream.readByte();
+		if (kind > kBackgroundMusic)
+			return false;
+		sound.kind = static_cast<SoundPlayback>(kind);
+		sound.offset = stream.readUint32LE();
+		bool found = false;
+		for (const auto &entry : _project.sounds())
+			found |= entry.name == sound.name;
+		if (!found)
+			return false;
+		_savedSounds.push_back(sound);
+	}
+	return !stream.err() && !stream.eos();
+}
+
+bool ActionPackLevel::resumeState(Audio::Mixer &mixer, uint32 now) {
+	_animationStart = now - _animationStart;
+	for (Timer &timer : _timers)
+		timer.start = now - timer.start;
+	for (const SavedSound &sound : _savedSounds) {
+		if (!playSoundAt(mixer, sound.name, sound.kind, sound.offset))
+			return false;
+	}
+	_savedSounds.clear();
+	return true;
 }
 
 int ActionPackLevel::findActiveObject(const Common::String &name) const {

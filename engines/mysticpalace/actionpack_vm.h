@@ -25,6 +25,11 @@
 #include "common/array.h"
 #include "common/str.h"
 
+namespace Common {
+class ReadStream;
+class WriteStream;
+}
+
 namespace MysticPalace {
 
 class ActionPackProgram;
@@ -72,6 +77,9 @@ public:
 	bool hasProgressFrame() const;
 	bool getProgress(Progress &progress) const;
 	bool restoreProgress(const Progress &progress);
+	bool saveLevelCall(Common::WriteStream &stream) const;
+	bool loadLevelCall(Common::ReadStream &stream);
+	void restoreLevelCall(const ActionPackVM &saved);
 
 private:
 	struct Frame {

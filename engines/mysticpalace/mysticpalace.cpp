@@ -38,10 +38,22 @@ static const uint32 kDisplayWidth = 640;
 static const uint32 kDisplayHeight = 480;
 static const uint32 kVideoFPS = 15;
 static const uint32 kSaveTag = MKTAG('M', 'P', 'A', 'L');
-static const uint16 kSaveVersion = 1;
+static const uint16 kSaveVersion = 2;
 static const uint32 kSceneNameMax = 30;
 
+struct MysticPalaceEngine::SavedGame {
+	SavedGame(const ActionPackProgram &program, const ActionPackResources &resources) : vm(program), level(new ActionPackLevel(resources)) {}
+	ActionPackVM vm;
+	Common::ScopedPtr<ActionPackLevel> level;
+	LevelClock clock;
+	PlayerState player;
+	Common::Point mouse;
+	uint32 randomState = 1;
+	bool legacy = false;
+};
+
 MysticPalaceEngine::MysticPalaceEngine(OSystem *system) : Engine(system) {}
+MysticPalaceEngine::~MysticPalaceEngine() = default;
 
 bool MysticPalaceEngine::hasFeature(EngineFeature feature) const {
 	return feature == kSupportsReturnToLauncher || feature == kSupportsSavingDuringRuntime ||
@@ -49,7 +61,7 @@ bool MysticPalaceEngine::hasFeature(EngineFeature feature) const {
 }
 
 bool MysticPalaceEngine::canSaveGameStateCurrently(Common::U32String *) {
-	return _menuVM && _menuVM->hasProgressFrame() && _menuLevel->isStableScene(_menuLevel->sceneName());
+	return _activeLevel && !_activeLevel->ended() && !_resume;
 }
 
 bool MysticPalaceEngine::canLoadGameStateCurrently(Common::U32String *) {
@@ -57,51 +69,107 @@ bool MysticPalaceEngine::canLoadGameStateCurrently(Common::U32String *) {
 }
 
 Common::Error MysticPalaceEngine::saveGameStream(Common::WriteStream *stream, bool) {
-	ActionPackVM::Progress progress;
-	if (!canSaveGameStateCurrently() || !_menuVM->getProgress(progress))
-		return Common::kWritingFailed;
-
-	const auto &scene = _menuLevel->sceneName();
-	if (scene.empty() || scene.size() > kSceneNameMax)
+	if (!canSaveGameStateCurrently())
 		return Common::kWritingFailed;
 
 	stream->writeUint32BE(kSaveTag);
 	stream->writeUint16LE(kSaveVersion);
-	stream->writeByte(scene.size());
-	stream->write(scene.c_str(), scene.size());
-	for (uint32 word : progress.words)
-		stream->writeUint32LE(word);
-	stream->writeUint16LE(progress.duo);
-	return stream->err() ? Common::kWritingFailed : Common::kNoError;
+	stream->writeUint32LE(_randomState);
+	stream->writeSint16LE(_mouse.x);
+	stream->writeSint16LE(_mouse.y);
+	stream->writeUint32LE(_activeClock->frameTime);
+	stream->writeByte(_activeClock->frameAdvanced | (_activeClock->repeatFrameEvents << 1));
+	stream->writeSint32LE(_player.shield);
+	stream->writeSint32LE(_player.shieldIncrement);
+	stream->writeSint32LE(_player.generator);
+	stream->writeSint32LE(_player.generatorIncrement);
+	stream->writeSint32LE(_player.generatorDecrementShoot);
+	stream->writeSint32LE(_player.smartbombs);
+	if (!_activeVM->saveLevelCall(*stream) || !_activeLevel->saveState(*stream, *_mixer, getTotalPlayTime()))
+		return Common::kWritingFailed;
+	return Common::kNoError;
 }
 
 Common::Error MysticPalaceEngine::loadGameStream(Common::SeekableReadStream *stream) {
-	if (!canLoadGameStateCurrently() || stream->readUint32BE() != kSaveTag ||
-	    stream->readUint16LE() != kSaveVersion)
+	if (!_resources || _resume || stream->readUint32BE() != kSaveTag)
 		return Common::kReadingFailed;
+	const uint16 version = stream->readUint16LE();
+	if (version != 1 && version != kSaveVersion)
+		return Common::kReadingFailed;
+	Common::ScopedPtr<SavedGame> saved(new SavedGame(_program, *_resources));
+	if (version == 1) {
+		if (!loadLegacyProgress(*stream, *saved))
+			return Common::kReadingFailed;
+	} else {
+		saved->randomState = stream->readUint32LE();
+		saved->mouse.x = stream->readSint16LE();
+		saved->mouse.y = stream->readSint16LE();
+		saved->clock.frameTime = stream->readUint32LE();
+		const uint8 flags = stream->readByte();
+		if (flags > 3 || saved->mouse.x < 0 || uint32(saved->mouse.x) >= kDisplayWidth ||
+		    saved->mouse.y < 0 || uint32(saved->mouse.y) >= kDisplayHeight)
+			return Common::kReadingFailed;
+		saved->clock.frameAdvanced = flags & 1;
+		saved->clock.repeatFrameEvents = flags & 2;
+		saved->player.shield = stream->readSint32LE();
+		saved->player.shieldIncrement = stream->readSint32LE();
+		saved->player.generator = stream->readSint32LE();
+		saved->player.generatorIncrement = stream->readSint32LE();
+		saved->player.generatorDecrementShoot = stream->readSint32LE();
+		saved->player.smartbombs = stream->readSint32LE();
+		if (!saved->vm.loadLevelCall(*stream) ||
+		    !saved->level->load(levelCallProject(saved->vm), ActionPackResources::kTrueColor) || !saved->level->loadState(*stream))
+			return Common::kReadingFailed;
+	}
+	_resume.reset(saved.release());
+	return Common::kNoError;
+}
 
-	const uint32 length = stream->readByte();
+bool MysticPalaceEngine::loadLegacyProgress(Common::ReadStream &stream, SavedGame &saved) {
+	const uint32 length = stream.readByte();
 	char sceneName[kSceneNameMax];
-	if (!length || length > sizeof(sceneName) || stream->read(sceneName, length) != length)
-		return Common::kReadingFailed;
+	if (!length || length > sizeof(sceneName) || stream.read(sceneName, length) != length)
+		return false;
 
 	const Common::String scene(sceneName, length);
 	ActionPackVM::Progress progress;
 	for (uint32 &word : progress.words)
-		word = stream->readUint32LE();
-	progress.duo = stream->readUint16LE();
+		word = stream.readUint32LE();
+	progress.duo = stream.readUint16LE();
+	if (stream.err() || stream.eos() || !progress.valid())
+		return false;
 
-	ActionPackVM::Progress previous;
-	if (stream->err() || stream->eos() || !progress.valid() || !_menuLevel->isStableScene(scene) ||
-	    !_menuVM->getProgress(previous) || !_menuLevel->enterScene(scene) ||
-	    !_menuVM->restoreProgress(progress))
-		return Common::kReadingFailed;
-	debug(1, "Mystic Palace: restored progress at %s", scene.c_str());
-	return Common::kNoError;
+	// Legacy files contain only the original progress block. Recreate the
+	// first menu call using the boot script, then apply the saved flags.
+	for (uint step = 0; step < 10000; ++step) {
+		const auto state = saved.vm.step();
+		if (state == ActionPackVM::kRunning)
+			continue;
+		if (state != ActionPackVM::kNativeCall)
+			return false;
+		const auto project = levelCallProject(saved.vm);
+		if (project.equalsIgnoreCase("menu.prj")) {
+			saved.legacy = true;
+			saved.mouse = _mouse;
+			return saved.vm.restoreProgress(progress) && saved.level->load(project, ActionPackResources::kTrueColor) &&
+			       saved.level->isStableScene(scene) && saved.level->enterScene(scene);
+		}
+		if (!project.equalsIgnoreCase("Intro.prj") || !saved.vm.returnFromNative(ActionPackLevel::kCompletedLevel))
+			return false;
+	}
+	return false;
+}
+
+Common::String MysticPalaceEngine::levelCallProject(const ActionPackVM &vm) const {
+	Common::Array<ActionPackVM::Value> args;
+	if (vm.nativeName() != "PlayAPLevel" || !vm.nativeArguments(1, args) ||
+	    args[0].kind != ActionPackVM::Value::kString || uint32(args[0].data) >= _program.symbols().size())
+		return Common::String();
+	return _program.symbols()[args[0].data];
 }
 
 Common::Error MysticPalaceEngine::run() {
-	_startupSlot = ConfMan.hasKey("save_slot") ? ConfMan.getInt("save_slot") : -1;
+	const int startupSlot = ConfMan.hasKey("save_slot") ? ConfMan.getInt("save_slot") : -1;
 	const Common::FSNode root(ConfMan.getPath("path"));
 	const ActionPackResources resources(root);
 	if (!resources.loadProgram(_program))
@@ -111,9 +179,20 @@ Common::Error MysticPalaceEngine::run() {
 	initGraphics(kDisplayWidth, kDisplayHeight, &rgb565);
 	_mouse = _eventMan->getMousePos();
 	ActionPackVM vm(_program);
+	_resources = &resources;
+	if (startupSlot >= 0) {
+		const Common::Error status = loadGameState(startupSlot);
+		if (status.getCode() != Common::kNoError) {
+			_resources = nullptr;
+			return status;
+		}
+		vm.restoreLevelCall(_resume->vm);
+	}
 	const bool cursorWasVisible = CursorMan.isVisible();
 	CursorMan.showMouse(false);
 	const Common::Error status = runScript(resources, vm, nullptr);
+	_resume.reset();
+	_resources = nullptr;
 	CursorMan.showMouse(cursorWasVisible);
 	if (status.getCode() != Common::kNoError)
 		debug(1, "Mystic Palace: %s", status.getDesc().c_str());
@@ -171,7 +250,8 @@ Common::Error MysticPalaceEngine::runScript(const ActionPackResources &resources
 			const int64 scaled = static_cast<int64>((sample / 32767.0) * span);
 			result = static_cast<int32>(uint32(args[0].data) + uint32(scaled));
 		} else if (name == "APIopen" && vm.nativeArguments(3, args)) {
-			progressOpen = canSaveGameStateCurrently() && args[0].kind == ActionPackVM::Value::kString &&
+			progressOpen = canSaveGameStateCurrently() && levelCallProject(*_activeVM).equalsIgnoreCase("menu.prj") &&
+				_activeLevel->isStableScene(_activeLevel->sceneName()) && args[0].kind == ActionPackVM::Value::kString &&
 				uint32(args[0].data) < _program.symbols().size() &&
 				_program.symbols()[args[0].data].equalsIgnoreCase("c:\\Mystery.sav") &&
 				args[1].kind == ActionPackVM::Value::kInteger && args[1].data == 0x8102 &&
@@ -206,6 +286,10 @@ Common::Error MysticPalaceEngine::runScript(const ActionPackResources &resources
 				const Common::Error status = playLevel(resources, vm, arg, result);
 				if (status.getCode() != Common::kNoError || shouldQuit())
 					return status;
+				if (_resume) {
+					vm.restoreLevelCall(_resume->vm);
+					continue;
+				}
 			} else if (name == "APIPlaySound") {
 				result = level && level->playSound(*_mixer, arg) ? 1 : 0;
 			} else if (name == "APISetShootType") {
@@ -234,43 +318,52 @@ Common::Error MysticPalaceEngine::runScript(const ActionPackResources &resources
 
 Common::Error MysticPalaceEngine::playLevel(const ActionPackResources &resources, ActionPackVM &vm,
 		const Common::String &name, int32 &result) {
-	ActionPackLevel level(resources);
-	if (!level.load(name, ActionPackResources::kTrueColor))
-		return Common::Error(Common::kReadingFailed, "ActionPack could not open level: " + name);
-
-	if (!level.playBackground(*_mixer))
-		return Common::Error(Common::kReadingFailed, "ActionPack could not open background sound for " + name);
+	Common::ScopedPtr<ActionPackLevel> level;
+	LevelClock clock;
+	if (_resume) {
+		Common::ScopedPtr<SavedGame> saved(_resume.release());
+		level.reset(saved->level.release());
+		clock = saved->clock;
+		_mouse = saved->mouse;
+		if (!saved->legacy) {
+			_randomState = saved->randomState;
+			_player = saved->player;
+			_system->warpMouse(_mouse.x, _mouse.y);
+		}
+		const bool audioRestored = saved->legacy ? level->playBackground(*_mixer) : level->resumeState(*_mixer, getTotalPlayTime());
+		if (!audioRestored) {
+			level->stopSounds(*_mixer);
+			return Common::Error(Common::kReadingFailed, "ActionPack could not restore sound for " + name);
+		}
+		debug(1, "Mystic Palace: restored %s at %s frame %u", name.c_str(), level->sceneName().c_str(), level->frame());
+	} else {
+		level.reset(new ActionPackLevel(resources));
+		if (!level->load(name, ActionPackResources::kTrueColor))
+			return Common::Error(Common::kReadingFailed, "ActionPack could not open level: " + name);
+		if (!level->playBackground(*_mixer))
+			return Common::Error(Common::kReadingFailed, "ActionPack could not open background sound for " + name);
+	}
 
 	debug(1, "Mystic Palace: entered %s", name.c_str());
-	const bool isMenu = name.equalsIgnoreCase("menu.prj");
-	if (isMenu) {
-		_menuVM = &vm;
-		_menuLevel = &level;
-	}
-	Common::Error status = Common::kNoError;
-	if (isMenu && _startupSlot >= 0) {
-		const int slot = _startupSlot;
-		_startupSlot = -1;
-		status = loadGameState(slot);
-	}
-	if (status.getCode() == Common::kNoError)
-		status = levelLoop(resources, vm, level, result);
-	if (isMenu) {
-		_menuVM = nullptr;
-		_menuLevel = nullptr;
-	}
-	level.stopSounds(*_mixer);
-	if (status.getCode() == Common::kNoError && !shouldQuit())
+	_activeVM = &vm;
+	_activeLevel = level.get();
+	_activeClock = &clock;
+	const Common::Error status = levelLoop(resources, vm, *level, clock, result);
+	_activeClock = nullptr;
+	_activeLevel = nullptr;
+	_activeVM = nullptr;
+	level->stopSounds(*_mixer);
+	if (status.getCode() == Common::kNoError && !shouldQuit() && !_resume)
 		debug(2, "Mystic Palace: left %s with result %d", name.c_str(), result);
 	return status;
 }
 
 Common::Error MysticPalaceEngine::levelLoop(const ActionPackResources &resources, ActionPackVM &vm,
-		ActionPackLevel &level, int32 &result) {
+		ActionPackLevel &level, LevelClock &clock, int32 &result) {
 	uint32 previousTime = getTotalPlayTime();
-	uint32 frameTime = 0;
-	bool frameAdvanced = true;
-	bool repeatFrameEvents = false;
+	uint32 &frameTime = clock.frameTime;
+	bool &frameAdvanced = clock.frameAdvanced;
+	bool &repeatFrameEvents = clock.repeatFrameEvents;
 	draw(level);
 
 	while (!shouldQuit()) {
@@ -294,6 +387,8 @@ Common::Error MysticPalaceEngine::levelLoop(const ActionPackResources &resources
 			}
 			if (event.type == Common::EVENT_KEYDOWN && event.kbd.keycode == Common::KEYCODE_F5)
 				openMainMenuDialog();
+			if (_resume)
+				return Common::kNoError;
 			if (event.type == Common::EVENT_SCREEN_CHANGED)
 				draw(level);
 			if (pressed || event.type == Common::EVENT_MOUSEMOVE || shouldQuit())
@@ -344,7 +439,7 @@ Common::Error MysticPalaceEngine::levelLoop(const ActionPackResources &resources
 				if (!callback.resetFunction(trigger->callback, {}))
 					return Common::Error(Common::kReadingFailed, "ActionPack missing callback: " + trigger->callback);
 				const Common::Error status = runScript(resources, callback, &level);
-				if (status.getCode() != Common::kNoError || shouldQuit())
+				if (status.getCode() != Common::kNoError || shouldQuit() || _resume)
 					return status;
 				if (level.ended()) {
 					result = level.result();
