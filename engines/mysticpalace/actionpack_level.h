@@ -121,6 +121,7 @@ private:
 	Common::HashMap<Common::String, SoundState> _sounds;
 	Common::Array<SavedSound> _savedSounds;
 	const ActionPackProject::Scene *_scene = nullptr;
+	Common::Array<const ActionPackProject::Event *> _sceneEvents;
 	const ActionPackProject::FilmSegment *_segment = nullptr;
 	const Graphics::Surface *_surface = nullptr;
 	uint32 _frame = 0;

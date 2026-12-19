@@ -32,6 +32,7 @@ ActionPackLevel::ActionPackLevel(const ActionPackResources &resources) : _resour
 
 bool ActionPackLevel::load(const Common::String &fileName, ActionPackResources::DisplayMode mode) {
 	_scene = nullptr;
+	_sceneEvents.clear();
 	_ended = false;
 	_segment = nullptr;
 	_surface = nullptr;
@@ -61,7 +62,14 @@ bool ActionPackLevel::enterScene(const Common::String &name) {
 	    segment->lastFrame > _decoder.getFrameCount() || !seek(segment->firstFrame))
 		return false;
 
-	_scene = scene;
+	if (_scene != scene) {
+		_sceneEvents.clear();
+		for (const ActionPackProject::Event &event : _project.events()) {
+			if (event.scene == scene->name)
+				_sceneEvents.push_back(&event);
+		}
+		_scene = scene;
+	}
 	_segment = segment;
 	++_sceneGeneration;
 	debug(2, "Mystic Palace: scene %s frames %u-%u", name.c_str(), segment->firstFrame, segment->lastFrame);
@@ -171,14 +179,7 @@ ActionPackLevel::EventResult ActionPackLevel::apply(const ActionPackProject::Eve
 }
 
 const ActionPackProject::Event *ActionPackLevel::eventAt(uint32 position) const {
-	if (!_scene)
-		return nullptr;
-
-	for (const ActionPackProject::Event &event : _project.events()) {
-		if (event.scene == _scene->name && position-- == 0)
-			return &event;
-	}
-	return nullptr;
+	return position < _sceneEvents.size() ? _sceneEvents[position] : nullptr;
 }
 
 bool ActionPackLevel::playSound(Audio::Mixer &mixer, const Common::String &name, SoundPlayback kind) {
