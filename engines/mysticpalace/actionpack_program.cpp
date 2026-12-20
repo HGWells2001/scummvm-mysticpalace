@@ -70,6 +70,34 @@ static void fixTurmReset(Common::Array<ActionPackProgram::Instruction> &instruct
 	}
 }
 
+static void fixFallShuffle(Common::Array<ActionPackProgram::Instruction> &instructions,
+		const Common::Array<ActionPackProgram::Function> &functions) {
+	const uint32 shiftEntry = 6546;
+	const uint32 lastPairTest = 6654;
+	if (instructions.size() <= 6709)
+		return;
+
+	for (const auto &function : functions) {
+		if (function.entry != shiftEntry || function.name != "schiebhoch")
+			continue;
+
+		const auto &argument = instructions[lastPairTest].words;
+		auto &pair = instructions[lastPairTest + 1].words;
+		const auto &compare = instructions[lastPairTest + 2].words;
+		const auto &skipShift = instructions[lastPairTest + 3].words;
+		const auto &firstColumn = instructions[lastPairTest + 4].words;
+		if (argument[0] == 0 && argument[1] == 2 && argument[2] == 1 &&
+		    pair[0] == 0 && pair[1] == 0 && pair[2] == 1 &&
+		    compare[0] == 19 && skipShift[0] == 11 && skipShift[1] == 6708 &&
+		    firstColumn[0] == 0 && firstColumn[1] == 0 && firstColumn[2] == 2) {
+			// The previous branch already handles pair 1. This one shifts
+			// columns 2 and 3 up before the shuffle inserts an unequal pair.
+			pair[2] = 2;
+		}
+		return;
+	}
+}
+
 bool ActionPackProgram::load(Common::SeekableReadStream &stream) {
 	static const char signature[] = "ActionPackCompiler - Datenfile\r\nV2.00\r\n";
 	static const uint32 instructionWords = 10;
@@ -132,6 +160,7 @@ bool ActionPackProgram::load(Common::SeekableReadStream &stream) {
 	if (stream.err())
 		return false;
 	fixTurmReset(loaded._instructions, loaded._functions);
+	fixFallShuffle(loaded._instructions, loaded._functions);
 	_mnemonics.swap(loaded._mnemonics);
 	_instructions.swap(loaded._instructions);
 	_functions.swap(loaded._functions);

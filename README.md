@@ -21,6 +21,6 @@ Premi **F5** per aprire il menu ScummVM e accedere ai salvataggi durante la part
 ## Stato verificato
 
 - Una partita nuova è stata completata a velocità normale, con tutte e dodici le porte, l'enigma finale e l'intero filmato conclusivo. Lo stesso percorso è stato ripetuto a schermo intero su SDL Windows con l'orologio di prova a velocità tripla.
-- Un replay successivo ha verificato tutti e tredici gli enigmi e otto reset. Il motore corregge il reset di Turm quando il giocatore ha un disco in mano.
+- Un replay successivo ha verificato tutti e tredici gli enigmi e otto reset. Il motore corregge il reset di Turm quando il giocatore ha un disco in mano e il mescolamento di Fall che poteva generare griglie insolubili. Per una vecchia partita salvata con una griglia insolubile in Fall, usa il pulsante di reset dell'enigma.
 - Sono stati provati salvataggi durante l'introduzione, con una tessera in mano in Buchst e con un timer attivo in Laeufer. È compatibile anche con gli slot MPAL v1 del motore.
 - Restano da estendere il confronto con l'eseguibile originale e le prove dei salvataggi e degli esiti negativi negli altri enigmi.
