@@ -434,6 +434,8 @@ Common::Error MysticPalaceEngine::levelLoop(const ActionPackResources &resources
 			case ActionPackLevel::kInvokeScript: {
 				if (trigger->callback.empty())
 					break;
+				debug(4, "Mystic Palace: event %s invokes %s in %s at frame %u",
+					trigger->name.c_str(), trigger->callback.c_str(), level.sceneName().c_str(), testedFrame);
 				repositioned = true;
 				ActionPackVM callback(vm, 0);
 				if (!callback.resetFunction(trigger->callback, {}))

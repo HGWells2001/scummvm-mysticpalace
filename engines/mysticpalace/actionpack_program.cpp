@@ -44,6 +44,32 @@ static bool readName(Common::SeekableReadStream &stream, uint32 width, Common::S
 	return true;
 }
 
+static void fixTurmReset(Common::Array<ActionPackProgram::Instruction> &instructions,
+		const Common::Array<ActionPackProgram::Function> &functions) {
+	const uint32 resetEntry = 27691;
+	if (instructions.size() <= resetEntry + 4)
+		return;
+
+	for (const auto &function : functions) {
+		if (function.entry != resetEntry || function.name != "ResetTurm")
+			continue;
+
+		const auto &resetPegs = instructions[resetEntry].words;
+		const auto &pushZero = instructions[resetEntry + 2].words;
+		auto &clearState = instructions[resetEntry + 3].words;
+		const auto &redraw = instructions[resetEntry + 4].words;
+		if (resetPegs[0] == 6 && resetPegs[1] == 26660 &&
+		    pushZero[0] == 0 && pushZero[1] == 0 && pushZero[2] == 0 &&
+		    clearState[0] == 1 && clearState[1] == 3 && clearState[2] == 28 &&
+		    redraw[0] == 6 && redraw[1] == 26666) {
+			// InitTurmVariablen already clears 28 when it resets the pegs.
+			// Clear the held disc in 32 before InitTurm redraws the board.
+			clearState[2] = 32;
+		}
+		return;
+	}
+}
+
 bool ActionPackProgram::load(Common::SeekableReadStream &stream) {
 	static const char signature[] = "ActionPackCompiler - Datenfile\r\nV2.00\r\n";
 	static const uint32 instructionWords = 10;
@@ -105,6 +131,7 @@ bool ActionPackProgram::load(Common::SeekableReadStream &stream) {
 
 	if (stream.err())
 		return false;
+	fixTurmReset(loaded._instructions, loaded._functions);
 	_mnemonics.swap(loaded._mnemonics);
 	_instructions.swap(loaded._instructions);
 	_functions.swap(loaded._functions);
